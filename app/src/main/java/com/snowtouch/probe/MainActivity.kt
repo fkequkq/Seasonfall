@@ -8,6 +8,8 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
@@ -40,9 +42,16 @@ class MainActivity : Activity() {
         })
         fun button(label: String, action: () -> Unit) =
             col.addView(Button(this).apply { text = label; isAllCaps = false; setOnClickListener { action() } })
-        switch("下雪", settings.enabled) { settings.enabled = it }
-        switch("显示扫把（按住拖动扫雪）", settings.broom) { settings.broom = it }
-        switch("飘雪更流畅（更耗电）", settings.smooth) { settings.smooth = it }
+        val seasons = RadioGroup(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (s in Season.entries) seasons.addView(RadioButton(this).apply {
+            id = s.ordinal + 1; text = s.label; textSize = 16f; minHeight = (48 * u).toInt()
+        }, RadioGroup.LayoutParams(0, -2, 1f))
+        seasons.check(settings.season.ordinal + 1)
+        seasons.setOnCheckedChangeListener { _, id -> settings.season = Season.entries[id - 1] }
+        col.addView(seasons)
+        switch("开启飘落", settings.enabled) { settings.enabled = it }
+        switch("显示扫把（点一下自动清扫）", settings.broom) { settings.broom = it }
+        switch("动画更流畅（更耗电）", settings.smooth) { settings.smooth = it }
         for (s in Settings.ALL) {
             val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = (48 * u).toInt() }
             row.addView(TextView(this).apply { text = s.label; textSize = 15f }, LinearLayout.LayoutParams((96 * u).toInt(), -2))
@@ -56,10 +65,10 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0, -2, 1f))
             col.addView(row)
         }
-        button("不下雪的应用") { startActivity(Intent(this, BlacklistActivity::class.java)) }
+        button("不飘落的应用") { startActivity(Intent(this, BlacklistActivity::class.java)) }
         button("恢复默认") { settings.reset(); build() }
         button("无障碍设置") { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        button("积雪测试场景") { startActivity(Intent(this, SceneActivity::class.java)) }
+        button("测试场景") { startActivity(Intent(this, SceneActivity::class.java)) }
         switch("显示识别结果（调试）", settings.debug) { settings.debug = it }
         report = TextView(this).apply { textSize = 12f; setOnClickListener { Stats.reset() } }
         col.addView(report)
@@ -71,7 +80,7 @@ class MainActivity : Activity() {
     override fun onPause() { report.removeCallbacks(refresh); super.onPause() }
 
     private fun update() {
-        status.text = if (ProbeService.instance == null) "还没有开启：请在无障碍设置里启用 Seasonfall" else "晃一晃手机，积雪就会掉下来"
+        status.text = if (ProbeService.instance == null) "还没有开启：请在无障碍设置里启用 Seasonfall" else "来回晃手机，就能清空屏幕"
         val up = Stats.connectedAt.let { if (it == 0L) "未连接" else "已运行 ${(SystemClock.elapsedRealtime() - it) / 1000} 秒" }
         report.text = """
             |${Build.MODEL}, Android ${Build.VERSION.RELEASE}，服务$up

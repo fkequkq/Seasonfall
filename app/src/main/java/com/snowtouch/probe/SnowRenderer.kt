@@ -28,18 +28,31 @@ import kotlin.math.sin
 class SnowRenderer(private val u: Float) {
     var opacity = 1f
     private val shade = shadeTexture()
+    private val flies by lazy { FireflyArt(u) }
     var debug = false
     /** White snow needs blue chips to be visible on light interfaces. */
     var lightBackground = false
+
+    /** Petals and leaves instead of snow when the season has its own pictures. */
+    var season = Season.WINTER
+        set(v) {
+            if (field == v) return
+            field = v
+            atlas = pictures()
+            chipPaint.shader = BitmapShader(atlas, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
 
     /**
      * All flakes and lumps in one picture at four sizes, so the GPU can draw them with a single call.
      * Rows per size: flakes for light screens, flakes for dark screens, lumps.
      */
-    private val atlas = Bitmap.createBitmap(CHIPS * slot(0), rowY(LEVELS, 0), Bitmap.Config.ARGB_8888).also { all ->
+    private var atlas = pictures()
+
+    private fun pictures(): Bitmap = Bitmap.createBitmap(CHIPS * slot(0), rowY(LEVELS, 0), Bitmap.Config.ARGB_8888).also { all ->
         val c = Canvas(all)
         for (i in 0 until CHIPS) for (row in 0 until 3) {
-            var b = when (row) {
+            val art = season.art
+            var b = if (art != null) art.piece(i, PIC, light = row == 0) else when (row) {
                 0 -> chip(i, Color.rgb(166, 194, 232))
                 1 -> chip(i, if (i % 3 == 0) Color.rgb(198, 217, 243) else Color.rgb(238, 245, 255))
                 else -> clod(i)
@@ -179,50 +192,80 @@ class SnowRenderer(private val u: Float) {
         val lively = w.isLively()
         for (s in w.surfaces) drawDeposit(c, s, w, lively)
         drawChips(c, w, far = false)
+        if (season == Season.SUMMER) flies.draw(c, w.flies, lightBackground, opacity)
         if (debug) drawDebug(c, w)
     }
 
     private fun drawChips(c: Canvas, w: SnowWorld, far: Boolean) {
-        if (verts.size < w.px.size * 8) {
-            val n = w.px.size
-            verts = FloatArray(n * 8); texs = FloatArray(n * 8); tints = IntArray(n * 4)
-            corners = ShortArray(n * 6) { (it / 6 * 4 + CORNERS[it % 6]).toShort() }
-        }
+        room(w.px.size)
+        val art = season.art
         val row = if (lightBackground) 0 else 1
         val fade = 70 * u
-        var n = 0
         for (i in 0 until w.count) {
             val l = w.layer[i].toInt()
             if ((l == 0) != far) continue
             val y = w.py[i]
             var alpha = when { w.fragment[i] -> 250f; l == 0 -> 120f; l == 1 -> 190f; else -> 235f }
+            if (art != null && !w.fragment[i]) alpha = 160 + l * 45f
             if (!w.fragment[i]) alpha *= (y / fade).coerceIn(0f, 1f)
             if (alpha < 4) continue
             val ph = w.phase[i]
-            val clod = w.isClod(i)
-            val r = w.radius[i] * (if (clod) 1.25f else 1.15f)
-            // Radians; the lengths of the rotated half axes.
-            val a = ph * 0.995f + w.time * (ph - 3.14f) * (if (clod) 0.785f else 0.209f)
-            val co = cos(a) * r
-            val si = sin(a) * r
-            val x = w.px[i]
-            val v = n * 8
-            verts[v] = x - co + si; verts[v + 1] = y - si - co
-            verts[v + 2] = x + co + si; verts[v + 3] = y + si - co
-            verts[v + 4] = x + co - si; verts[v + 5] = y + si + co
-            verts[v + 6] = x - co - si; verts[v + 7] = y - si + co
-            var level = 0
-            while (level < LEVELS - 1 && (PIC shr (level + 1)) >= r * 2) level++
-            val size = PIC shr level
-            val sx = ((ph * 1000).toInt() % CHIPS * slot(level) + GAP).toFloat()
-            val sy = (rowY(level, if (clod) 2 else row) + GAP).toFloat()
-            texs[v] = sx; texs[v + 1] = sy
-            texs[v + 2] = sx + size; texs[v + 3] = sy
-            texs[v + 4] = sx + size; texs[v + 5] = sy + size
-            texs[v + 6] = sx; texs[v + 7] = sy + size
-            tints.fill(((alpha * opacity).toInt() shl 24) or 0xFFFFFF, n * 4, n * 4 + 4)
-            n++
+            val index = (ph * 1000).toInt() % CHIPS
+            val tint = ((alpha * opacity).toInt() shl 24) or 0xFFFFFF
+            if (art != null) {
+                // Loose pieces all look alike, whatever amount they stand for.
+                val r = (if (w.fragment[i]) w.radius[i].coerceIn(art.pileMin * 0.92f * u, art.pileMax * 0.96f * u) else w.radius[i]) * 1.2f
+                // Rocks with its swing and turns over now and then, seen as a change of its breadth.
+                val a = ph + w.time * (ph - 3.14f) * 0.16f + 0.7f * w.swing(i)
+                val turn = cos(w.time * (0.8f + ph * 0.22f) + ph * 3)
+                val f = (0.3f + 0.7f * abs(turn)) * r
+                val co = cos(a)
+                val si = sin(a)
+                piece(w.px[i], y, co * f, si * f, -si * r, co * r, r, index, row, tint)
+            } else {
+                val clod = w.isClod(i)
+                val r = w.radius[i] * (if (clod) 1.25f else 1.15f)
+                val a = ph * 0.995f + w.time * (ph - 3.14f) * (if (clod) 0.785f else 0.209f)
+                val co = cos(a) * r
+                val si = sin(a) * r
+                piece(w.px[i], y, co, si, -si, co, r, index, if (clod) 2 else row, tint)
+            }
         }
+        flush(c)
+    }
+
+    /** Pieces collected for the next [flush]. */
+    private var n = 0
+
+    private fun room(pieces: Int) {
+        if (verts.size >= pieces * 8) return
+        verts = FloatArray(pieces * 8); texs = FloatArray(pieces * 8); tints = IntArray(pieces * 4)
+        corners = ShortArray(pieces * 6) { (it / 6 * 4 + CORNERS[it % 6]).toShort() }
+    }
+
+    /** Adds a picture centred at (x, y); (ux, uy) and (vx, vy) are its half axes, [r] its half size. */
+    private fun piece(x: Float, y: Float, ux: Float, uy: Float, vx: Float, vy: Float, r: Float, index: Int, row: Int, tint: Int) {
+        val v = n * 8
+        verts[v] = x - ux - vx; verts[v + 1] = y - uy - vy
+        verts[v + 2] = x + ux - vx; verts[v + 3] = y + uy - vy
+        verts[v + 4] = x + ux + vx; verts[v + 5] = y + uy + vy
+        verts[v + 6] = x - ux + vx; verts[v + 7] = y - uy + vy
+        var level = 0
+        while (level < LEVELS - 1 && (PIC shr (level + 1)) >= r * 2) level++
+        val size = PIC shr level
+        val sx = (index * slot(level) + GAP).toFloat()
+        val sy = (rowY(level, row) + GAP).toFloat()
+        texs[v] = sx; texs[v + 1] = sy
+        texs[v + 2] = sx + size; texs[v + 3] = sy
+        texs[v + 4] = sx + size; texs[v + 5] = sy + size
+        texs[v + 6] = sx; texs[v + 7] = sy + size
+        tints.fill(tint, n * 4, n * 4 + 4)
+        n++
+    }
+
+    private fun flush(c: Canvas) {
+        val n = n
+        this.n = 0
         if (n == 0) return
         if (Build.VERSION.SDK_INT >= 29 || !c.isHardwareAccelerated) {
             c.drawVertices(Canvas.VertexMode.TRIANGLES, n * 8, verts, 0, texs, 0, tints, 0, corners, 0, n * 6, chipPaint)
@@ -244,6 +287,9 @@ class SnowRenderer(private val u: Float) {
         val path = Path()
         val layer = Layer()
         private var light = false
+        private var season = Season.WINTER
+        /** Smoothed heights, for placing single pieces. */
+        var tops = FloatArray(0)
         val shader = BitmapShader(shade, Shader.TileMode.REPEAT, Shader.TileMode.MIRROR)
         var h = FloatArray(0)
         var blocked = BooleanArray(0)
@@ -263,13 +309,13 @@ class SnowRenderer(private val u: Float) {
 
         /** Visible changes are redrawn at once; the slow growth from single flakes a few times per second. */
         fun outdated(s: SnowSurface, now: Float, lively: Boolean): Boolean {
-            if (light != lightBackground || drop !== s.drop || width != s.width || h.size != s.columns) return true
+            if (light != lightBackground || season != this@SnowRenderer.season || drop !== s.drop || width != s.width || h.size != s.columns) return true
             var d = 0f
             for (i in h.indices) {
                 if (blocked[i] != s.blocked[i]) return true
                 d = max(d, abs(h[i] - s.h[i]))
             }
-            return d > (if (lively) 0.1f else 0.75f) * u || (d > 0.03f * u && (now - builtAt > 0.6f || now < builtAt))
+            return d > (if (lively) 0.1f else if (season.art != null) 0.35f else 0.75f) * u || (d > 0.03f * u && (now - builtAt > 0.6f || now < builtAt))
         }
 
         fun build(s: SnowSurface, now: Float) {
@@ -277,7 +323,7 @@ class SnowRenderer(private val u: Float) {
             if (h.size != n) { h = FloatArray(n); blocked = BooleanArray(n) }
             System.arraycopy(s.h, 0, h, 0, n)
             System.arraycopy(s.blocked, 0, blocked, 0, n)
-            drop = s.drop; width = s.width; builtAt = now; light = lightBackground
+            drop = s.drop; width = s.width; builtAt = now; light = lightBackground; season = this@SnowRenderer.season
             layer.invalidate()
             top = Float.MAX_VALUE; bottom = -Float.MAX_VALUE
             path.rewind()
@@ -288,12 +334,20 @@ class SnowRenderer(private val u: Float) {
                 for (i in 0 until n) temp[i] = (soft[max(0, i - 1)] + 2 * soft[i] + soft[min(n - 1, i + 1)]) * 0.25f
                 val t = soft; soft = temp; temp = t
             }
-            val min = 0.5f * u
+            if (season.art != null) {
+                tops = soft.copyOf(n)
+                // The body only fills the gaps deep inside.
+                for (k in 0 until n) soft[k] = max(0f, soft[k] - 3 * u)
+            }
+            val least = 0.5f * u
+            if (season.art != null) for (q in 0 until n) if (tops[q] > 0.2f * u && !blocked[q]) {
+                top = min(top, drop!![q] - tops[q]); bottom = max(bottom, drop!![q])
+            }
             var i = 0
             while (i < n) {
-                if (soft[i] < min || s.blocked[i]) { i++; continue }
+                if (soft[i] < least || s.blocked[i]) { i++; continue }
                 val a = i
-                while (i < n && soft[i] >= min && !s.blocked[i]) i++
+                while (i < n && soft[i] >= least && !s.blocked[i]) i++
                 if (i - a < 3) continue
                 for (q in a until i) { top = min(top, s.drop[q] - soft[q]); bottom = max(bottom, s.drop[q]) }
                 drift(path, s, a, i)
@@ -304,12 +358,14 @@ class SnowRenderer(private val u: Float) {
     private fun drawDeposit(c: Canvas, s: SnowSurface, w: SnowWorld, lively: Boolean) {
         val p = s.picture as? Picture ?: Picture(s).also { s.picture = it }
         if (p.outdated(s, w.time, lively)) p.build(s, w.time)
-        if (p.path.isEmpty || s.y + p.bottom <= 0 || s.y + p.top >= w.height + 20 * u) return
+        val art = season.art
+        if ((if (art != null) p.bottom < p.top else p.path.isEmpty) || s.y + p.bottom <= 0 || s.y + p.top >= w.height + 20 * u) return
         c.save()
         c.translate(s.x, s.y)
         // Room for the overhang at both ends, the sagging lower edge and the outline.
-        val m = (6 * u).toInt() + 1
+        val m = ((if (art != null) art.pileMax * 1.5f + 2 else 6f) * u).toInt() + 1
         p.layer.draw(c, -m, p.top.toInt() - m, s.width.toInt() + 1 + m, p.bottom.toInt() + 1 + m) {
+            if (art != null) { pile(it, p, s, art); return@draw }
             rim.alpha = ((if (lightBackground) 150 else 70) * opacity).toInt()
             it.drawPath(p.path, rim)
             body.shader = p.shader
@@ -319,8 +375,64 @@ class SnowRenderer(private val u: Float) {
         c.restore()
     }
 
+    /**
+     * Single pieces lying on each other. Each has a fixed place and shows once the deposit is high enough there,
+     * so piles grow, shrink and get swept without anything flickering.
+     */
+    private fun pile(c: Canvas, p: Picture, s: SnowSurface, art: PieceArt) {
+        if (!p.path.isEmpty) {
+            body.shader = null
+            body.color = art.inside(lightBackground)
+            body.alpha = (255 * opacity).toInt()
+            c.drawPath(p.path, body)
+        }
+        val across = art.pileMin * 0.97f * u
+        val up = art.pileMin * 0.6f * u
+        val deep = art.pileMin * 3 * u
+        val count = (s.width / across).toInt().coerceAtLeast(1)
+        var most = 0f
+        for (t in p.tops) most = max(most, t)
+        // Only the uppermost pieces of a thick pile can be seen.
+        room(count * (min(most, deep) / up + 3).toInt())
+        val row = if (lightBackground) 0 else 1
+        for (k in 0 until count) {
+            val x = (k + 0.5f + 0.7f * (noise(s.id, k, -1) - 0.5f)) * s.width / count
+            val col = (x / s.cell).toInt().coerceIn(0, s.columns - 1)
+            if (p.blocked[col]) continue
+            val h = p.tops[col]
+            var j = max(0, ((h - deep) / up).toInt())
+            while (true) {
+                val y = 0.25f * u + up * (j + 0.77f * noise(s.id, k, j * 5))
+                if (y - 0.77f * up > h) break
+                if (y <= h) {
+                    val r = (art.pileMin + (art.pileMax - art.pileMin) * noise(s.id, k, j * 5 + 1)) * u
+                    val a = noise(s.id, k, j * 5 + 2) * 6.283f
+                    // Seen from the side, a lying piece looks flat.
+                    val flat = 0.42f + 0.33f * noise(s.id, k, j * 5 + 3)
+                    val co = cos(a) * r
+                    val si = sin(a) * r
+                    // Shade that keeps the hue: red darkens least.
+                    val g = 206 + (49 * noise(s.id, k, j * 5 + 4)).toInt()
+                    val tint = ((255 * opacity).toInt() shl 24) or ((255 + g) / 2 shl 16) or (g shl 8) or min(255, g + 8)
+                    piece(x, p.drop!![col] - y, co, si * flat, -si, co * flat, r, ((a * 1000).toInt() + k) % CHIPS, row, tint)
+                }
+                j++
+            }
+        }
+        flush(c)
+    }
+
+    /** Fixed pseudo-random value from 0 to 1. */
+    private fun noise(id: Long, a: Int, b: Int): Float {
+        var x = id.toInt() * 374761393 + a * 668265263 + b * 1274126177
+        x = (x xor (x ushr 13)) * 1274126177
+        x = (x xor (x ushr 16)) * 668265263
+        return ((x ushr 8) and 0xFFFF) / 65536f
+    }
+
     /** How far snow hangs below the object's edge; grows with thickness and varies along it. */
     private fun sag(s: SnowSurface, i: Int): Float {
+        if (season.art != null) return 0f
         val p = i * s.cell / u + (s.id % 97) * 11f
         return min(4.5f * u, soft[i] * 0.4f) * (0.65f + 0.35f * sin(p * 0.09f)) + 0.6f * u
     }

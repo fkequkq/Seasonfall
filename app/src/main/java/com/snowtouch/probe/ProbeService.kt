@@ -184,7 +184,7 @@ class ProbeService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
     /** A small touchable window over the resting broom; everything else stays untouched by the overlay. */
     private fun attachBroom(v: SnowOverlayView) {
-        val h = Broom.Handle(this, v.broom, v.world)
+        val h = Broom.Handle(this, v.broom)
         val lp = WindowManager.LayoutParams(
             1, 1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -275,6 +275,7 @@ class ProbeService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         val c = v.world.config
         settings.apply(c)
         v.renderer.debug = settings.debug
+        if (v.renderer.season != settings.season) v.setSeason(settings.season)
         val saver = getSystemService(PowerManager::class.java).isPowerSaveMode
         if (saver) c.flakeCount /= 2
         v.smooth = settings.smooth && !saver

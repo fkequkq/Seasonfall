@@ -2,6 +2,7 @@ package com.snowtouch.physics
 
 /** Live-tunable parameters. Lengths are in dp, speeds in dp/s. */
 class SnowConfig {
+    @JvmField var matter = Matter.SNOW
     @JvmField var flakeCount = 130
     @JvmField var sizeScale = 1f
     @JvmField var speedScale = 1f

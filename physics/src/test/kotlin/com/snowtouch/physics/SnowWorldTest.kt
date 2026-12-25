@@ -182,6 +182,42 @@ class SnowWorldTest {
         }
     }
 
+    private fun petals(seed: Long = 1) = world(seed = seed).also { it.config.matter = Matter.PETALS; it.restart() }
+
+    @Test fun petalsFallSlowlySwingAndSettle() {
+        val w = petals(); w.config.accumulationRate = 1f; w.config.flakeCount = 130
+        val s = w.box(1, 0f, 800f, 800f)
+        w.run(30f)
+        assertTrue("settled ${s.mass()}", s.mass() > 100 * u * u)
+        assertTrue(w.ambientCount in 50..60)
+        var left = false; var right = false; var sum = 0f; var k = 0
+        for (i in 0 until w.count) if (!w.fragment[i]) { sum += w.pvy[i]; k++; if (w.pvx[i] < 0) left = true else right = true }
+        assertTrue("speed ${sum / k / u}", sum / k / u in 30f..80f)
+        assertTrue(left && right)
+    }
+
+    @Test fun petalsComeOffOneByOneAndNothingIsLost() {
+        val w = petals()
+        val s = w.box(1, 200f, 400f, 400f); s.fill(6f * u)
+        val before = s.mass()
+        w.removeSurface(1)
+        val pieces = (0 until w.count).filter { w.fragment[it] }
+        assertTrue("${pieces.size}", pieces.size >= before / (60 * u * u))
+        assertTrue(pieces.none { w.isClod(it) })
+        assertEquals(before, w.fragmentMass(), before * 0.01f)
+        w.run(20f)
+        assertEquals(0f, w.fragmentMass(), 0f)
+        assertEquals(before, w.surface(SnowWorld.FLOOR_ID)!!.mass() + w.compacted, before * 0.05f)
+    }
+
+    @Test fun leavesAndPetalsAreClearedAsFastAsSnow() = listOf(Matter.PETALS, Matter.LEAVES).forEach { matter ->
+        val w = petals(); w.config.matter = matter; w.restart()
+        for (k in 0 until 6) w.box(k + 1L, (k % 3) * 260f, 200f + k / 3 * 320f, 220f).fill(8f * u)
+        w.surface(SnowWorld.FLOOR_ID)!!.fill(12f * u)
+        w.clearAll(); w.run(3.7f)
+        assertEquals(0f, w.fragmentMass(), 0f)
+    }
+
     @Test fun highHeapsSinkSlowly() {
         val w = world()
         val s = w.box(1, 0f, 800f, 800f); s.fill(8f * u)

@@ -75,7 +75,10 @@ class SceneView(context: Context, private val motion: MotionInput) : View(contex
     private var pillX = 0f
     private var pillY = 0f
 
-    fun resume() { motion.onShake = world::clearAll; running = true; lastNs = 0; motion.start(); invalidate() }
+    fun resume() {
+        val season = Settings(context).season
+        if (renderer.season != season) { renderer.season = season; world.config.matter = season.matter; world.restart() }
+        motion.onShake = world::clearAll; running = true; lastNs = 0; motion.start(); invalidate() }
     fun pause() { running = false; motion.stop() }
     fun simulateShake() = world.clearAll()
 

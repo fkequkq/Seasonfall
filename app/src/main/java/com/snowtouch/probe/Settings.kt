@@ -23,16 +23,22 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("smooth", false)
         set(v) = prefs.edit().putBoolean("smooth", v).apply()
 
+    var season: Season
+        get() = Season.entries.firstOrNull { it.name == prefs.getString("season", null) } ?: Season.WINTER
+        set(v) = prefs.edit().putString("season", v.name).apply()
+
     var debug: Boolean
         get() = prefs.getBoolean("debug", false)
         set(v) = prefs.edit().putBoolean("debug", v).apply()
 
     fun get(s: Slider) = prefs.getInt(s.key, s.default)
     fun set(s: Slider, v: Int) = prefs.edit().putInt(s.key, v).apply()
-    fun reset() = prefs.edit().clear().apply()
+    /** The season is a choice, not an adjustment, so it stays. */
+    fun reset() { val s = season; prefs.edit().clear().putString("season", s.name).apply() }
 
     /** Sliders run from 0 to 100. */
     fun apply(c: SnowConfig) {
+        c.matter = season.matter
         c.flakeCount = 20 + get(DENSITY) * 3
         c.speedScale = 0.5f + get(SPEED) / 100f
         c.accumulationRate = get(RATE).let { it * it / 100f * 0.03f }
@@ -44,9 +50,9 @@ class Settings(context: Context) {
     }
 
     companion object {
-        val DENSITY = Slider("density", "雪量", 35)
+        val DENSITY = Slider("density", "飘落数量", 35)
         val SPEED = Slider("speed", "飘落速度", 50)
-        val RATE = Slider("rate", "积雪速度", 45)
+        val RATE = Slider("rate", "堆积速度", 45)
         val THICKNESS = Slider("thickness", "最大厚度", 50)
         val WIND = Slider("wind", "风力", 27)
         val SHAKE = Slider("shake", "摇晃灵敏", 50)

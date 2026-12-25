@@ -16,8 +16,8 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
     val world = SnowWorld(u)
     val tracker = ObjectTracker(world)
     val renderer = SnowRenderer(u)
-    val broom = Broom(u).also { it.onGrab = ::wake }
-    /** Called when the broom has come to rest at a new place. */
+    val broom = Broom(u, world).also { it.onGrab = ::wake; it.onOpen = { onBroomRest() } }
+    /** Called when the touch area of the broom has changed. */
     var onBroomRest: () -> Unit = {}
     private var broomMoved = true
     init { motion.onShake = { world.clearAll(); wake() } }
@@ -36,8 +36,16 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
             if (field == v) return
             field = v
             lastNs = 0
-            if (v) { motion.start(); schedule(); invalidate() } else { motion.stop(); invalidate() }
+            if (v) { motion.start(); schedule(); invalidate() } else { motion.stop(); broom.rest(); invalidate() }
         }
+
+    fun setSeason(s: Season) {
+        renderer.season = s
+        broom.fan = s == Season.SUMMER
+        broomMoved = true
+        world.restart()
+        wake()
+    }
 
     private fun schedule() {
         if (scheduled) return
@@ -46,7 +54,7 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
         // Waiting before the callback, instead of skipping frames, lets the CPU sleep in between.
         // Each delay ends a little before the display refresh that should show the frame.
         when {
-            fullRate || broom.held -> c.postFrameCallback(this)
+            fullRate || broom.active -> c.postFrameCallback(this)
             smooth || !broom.resting || world.isLively() -> c.postFrameCallbackDelayed(this, 10)
             else -> c.postFrameCallbackDelayed(this, 27)
         }
@@ -78,7 +86,7 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
         broom.frame(dt)
         if (!broom.resting) broomMoved = true
         else if (broomMoved) { broomMoved = false; onBroomRest() }
-        Stats.reasons[if (fullRate || broom.held) 5 else if (!broom.resting) 6 else world.motionReason()]++
+        Stats.reasons[if (fullRate || broom.active) 5 else if (!broom.resting) 6 else world.motionReason()]++
         Stats.physicsMs.add((System.nanoTime() - t) / 1e6f)
         invalidate()
         schedule()
