@@ -52,6 +52,13 @@ class GeometryFilterTest {
         ).size)
     }
 
+    @Test fun cardsOfOurOwnPagesStayWithTheirRowsLeftOut() {
+        val out = run(NodeBox(33, 600, 1047, 900, card = true), NodeBox(33, 600, 1047, 750, parent = 0, clickable = true))
+        assertEquals(1, out.size)
+        assertEquals(54f, out[0].radius, 0.1f)
+        assertTrue(out[0].certain)
+    }
+
     @Test fun keyboardIsOneLedge() {
         assertEquals(1, run(NodeBox(0, 1500, 1080, 2400, panel = true)).size)
     }

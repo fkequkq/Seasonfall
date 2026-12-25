@@ -91,7 +91,8 @@ class InterfaceScanner(private val service: AccessibilityService, private val bl
             text = cls.endsWith("TextView"),
             editable = node.isEditable,
             topHidden = clip != null && clip.top > 0 && rect.top <= clip.top + 1,
-            scrollers = scrollers)
+            scrollers = scrollers,
+            card = cls == Card.NAME)
         if (clip != null && scrollers.isNotEmpty()) {
             // Whole, separate elements only: their position shows how far the area has moved.
             val inside = rect.left > clip.left && rect.right < clip.right || rect.top > clip.top && rect.bottom < clip.bottom

@@ -40,10 +40,15 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("debug", false)
         set(v) = prefs.edit().putBoolean("debug", v).apply()
 
+    /** Whether the page with measurements and test tools is reachable. */
+    var developer: Boolean
+        get() = prefs.getBoolean("developer", false)
+        set(v) = prefs.edit().putBoolean("developer", v).apply()
+
     fun get(s: Slider) = prefs.getInt(s.key, s.default)
     fun set(s: Slider, v: Int) = prefs.edit().putInt(s.key, v).apply()
-    /** The season is a choice, not an adjustment, so it stays. */
-    fun reset() { val a = auto; val s = chosen; prefs.edit().clear().putBoolean("auto", a).putString("season", s.name).apply() }
+    /** Only the adjustments of the effect; what is switched on and which season is chosen stays. */
+    fun reset() { val e = prefs.edit(); for (s in ALL) e.remove(s.key); e.remove("smooth").apply() }
 
     /** Sliders run from 0 to 100. */
     fun apply(c: SnowConfig) {

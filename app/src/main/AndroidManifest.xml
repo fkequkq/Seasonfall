@@ -12,7 +12,7 @@
         android:allowBackup="false"
         android:icon="@android:drawable/ic_menu_compass"
         android:label="@string/app_name"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        android:theme="@style/App">
         <!-- Lets the adb shell measure CPU cycles; it gives other apps nothing. -->
         <profileable android:shell="true" tools:targetApi="29" />
         <activity android:name=".MainActivity" android:exported="true">
@@ -21,8 +21,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".SceneActivity" android:exported="false" android:screenOrientation="portrait" />
-        <activity android:name=".BlacklistActivity" android:exported="false" android:label="不下雪的应用" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".TuningActivity" android:exported="false" android:label="效果调节" />
+        <activity android:name=".DeveloperActivity" android:exported="false" android:label="开发者选项" />
+        <activity android:name=".SceneActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:screenOrientation="portrait" />
+        <activity android:name=".BlacklistActivity" android:exported="false" android:label="不飘落的应用" android:windowSoftInputMode="adjustResize" />
         <service
             android:name=".ProbeService"
             android:exported="true"

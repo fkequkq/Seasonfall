@@ -17,6 +17,8 @@ class NodeBox(
     /** The upper edge is cut off by a scrolling area, so there is no visible ledge. */
     @JvmField val topHidden: Boolean = false,
     @JvmField val scrollers: IntArray = UiBox.NO_SCROLLERS,
+    /** A [Card] of our own pages, whose shape is known. */
+    @JvmField val card: Boolean = false,
 ) {
     val width get() = right - left
     val height get() = bottom - top
@@ -43,6 +45,7 @@ object GeometryFilter {
             // Rows from edge to edge have no visible sides; a wide picture or input field does have a top edge.
             if (keep && wide && !n.panel && !n.image && !n.editable) keep = false
             if (keep && holdsObject[i] && !n.image && !n.editable && !n.panel) keep = false
+            if (n.card && !outside) keep = true
             if (keep || holdsObject[i]) if (n.parent >= 0) holdsObject[n.parent] = true
             if (keep && !n.topHidden) kept += i
         }
@@ -71,10 +74,11 @@ object GeometryFilter {
         val inset = if (icon) 0.04f * w else 0f
         val radius = when {
             n.panel -> 0f
+            n.card -> Card.RADIUS * density
             icon -> 0.25f * w
             n.editable -> min(h / 2, 12 * density)
             else -> min(h / 2, 10 * density)
         }
-        return UiBox(n.left + inset, n.top + inset, w - 2 * inset, h - 2 * inset, radius, z, n.scrollers, certain = n.image || n.panel)
+        return UiBox(n.left + inset, n.top + inset, w - 2 * inset, h - 2 * inset, radius, z, n.scrollers, certain = n.image || n.panel || n.card)
     }
 }

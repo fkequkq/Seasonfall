@@ -1,118 +1,113 @@
 package com.snowtouch.probe
 
-import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
-import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
-import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
+import android.graphics.drawable.GradientDrawable
 import java.time.LocalDate
 
-class MainActivity : Activity() {
-    private lateinit var settings: Settings
-    private lateinit var status: TextView
-    private lateinit var report: TextView
-    private lateinit var season: TextView
+class MainActivity : Page("Seasonfall", back = false) {
+    private val settings by lazy { Settings(this) }
+    private lateinit var permission: LinearLayout
+    private lateinit var advice: TextView
+    private lateinit var auto: Row
+    private lateinit var manual: Row
+    private lateinit var developer: Row
+    private var openedAt = 0L
+    private var taps = 0
     private val refresh = object : Runnable {
-        override fun run() { update(); report.postDelayed(this, 1000) }
+        override fun run() { update(); content.postDelayed(this, 1000) }
     }
 
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
-        settings = Settings(this)
-        build()
+    override fun fill() {
+        permission = card(permissionCard())
+        card(Row(this, "开启飘落", "来回晃动手机，可以清空屏幕").switch(settings.enabled) { settings.enabled = it })
+
+        caption("季节")
+        val picker = SeasonPicker(this, settings.chosen) { settings.chosen = it }
+        fun choose(a: Boolean) {
+            settings.auto = a
+            auto.choose(a); manual.choose(!a)
+            picker.visibility = if (a) View.GONE else View.VISIBLE
+        }
+        auto = Row(this, "自动切换").choice(settings.auto) { choose(true) }
+        manual = Row(this, "手动选择").choice(!settings.auto) { choose(false) }
+        picker.visibility = if (settings.auto) View.GONE else View.VISIBLE
+        card(auto, manual, picker)
+
+        caption("清扫与效果")
+        card(
+            Row(this, "显示扫把", "点一下自动清扫，夏天是团扇").switch(settings.broom) { settings.broom = it },
+            Row(this, "效果调节").link { open(TuningActivity::class.java) },
+            Row(this, "不飘落的应用").link { open(BlacklistActivity::class.java) },
+        )
+
+        caption("其他")
+        developer = Row(this, "开发者选项").link { open(DeveloperActivity::class.java) }
+        val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        card(
+            Row(this, "无障碍权限").link("已开启") { openAccessibility() }.also { access = it },
+            Row(this, "版本", "完全离线，不收集任何信息").tap { countTap() }.also { it.addView(text(14f, R.color.text_weak, version)) },
+            developer,
+        )
     }
 
-    @Suppress("UseSwitchCompatOrMaterialCode")
-    private fun build() {
-        val u = resources.displayMetrics.density
-        val pad = (20 * u).toInt()
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
-        status = TextView(this).apply { textSize = 16f; setPadding(0, 0, 0, pad / 2) }
-        col.addView(status)
-        fun switch(label: String, value: Boolean, change: (Boolean) -> Unit) = col.addView(Switch(this).apply {
-            text = label; textSize = 16f; isChecked = value; minHeight = (48 * u).toInt()
-            setOnCheckedChangeListener { _, v -> change(v) }
-        })
-        fun button(label: String, action: () -> Unit) =
-            col.addView(Button(this).apply { text = label; isAllCaps = false; setOnClickListener { action() } })
-        fun group(labels: List<String>, checked: Int, change: (Int) -> Unit) = RadioGroup(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            labels.forEachIndexed { i, label ->
-                addView(RadioButton(context).apply { id = i + 1; text = label; textSize = 16f; minHeight = (48 * u).toInt() },
-                    RadioGroup.LayoutParams(0, -2, 1f))
-            }
-            check(checked + 1)
-            setOnCheckedChangeListener { _, id -> change(id - 1) }
-        }
-        val seasons = group(Season.entries.map { it.label }, settings.chosen.ordinal) { settings.chosen = Season.entries[it] }
-        seasons.visibility = if (settings.auto) View.GONE else View.VISIBLE
-        col.addView(group(listOf("自动切换", "手动选择"), if (settings.auto) 0 else 1) {
-            settings.auto = it == 0
-            seasons.visibility = if (it == 0) View.GONE else View.VISIBLE
-            update()
-        })
-        season = TextView(this).apply { textSize = 14f; setPadding((8 * u).toInt(), 0, 0, (6 * u).toInt()) }
-        col.addView(season)
-        col.addView(seasons)
-        switch("开启飘落", settings.enabled) { settings.enabled = it }
-        switch("显示扫把（点一下自动清扫）", settings.broom) { settings.broom = it }
-        switch("动画更流畅（更耗电）", settings.smooth) { settings.smooth = it }
-        for (s in Settings.ALL) {
-            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = (48 * u).toInt() }
-            row.addView(TextView(this).apply { text = s.label; textSize = 15f }, LinearLayout.LayoutParams((96 * u).toInt(), -2))
-            row.addView(SeekBar(this).apply {
-                max = 100; progress = settings.get(s); contentDescription = s.label
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(b: SeekBar, v: Int, user: Boolean) { if (user) settings.set(s, v) }
-                    override fun onStartTrackingTouch(b: SeekBar) = Unit
-                    override fun onStopTrackingTouch(b: SeekBar) = Unit
-                })
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            col.addView(row)
-        }
-        button("不飘落的应用") { startActivity(Intent(this, BlacklistActivity::class.java)) }
-        button("恢复默认") { settings.reset(); build() }
-        button("无障碍设置") { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        button("测试场景") { startActivity(Intent(this, SceneActivity::class.java)) }
-        switch("显示识别结果（调试）", settings.debug) { settings.debug = it }
-        report = TextView(this).apply { textSize = 12f; setOnClickListener { Stats.reset() } }
-        col.addView(report)
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(col) })
+    private lateinit var access: Row
+
+    private fun permissionCard() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        addView(text(17f, R.color.text, "还差一步").apply { typeface = MEDIUM })
+        advice = text(14f, R.color.text_weak).apply { setPadding(0, dp(6), 0, dp(14)); setLineSpacing(0f, 1.15f) }
+        addView(advice)
+        addView(text(16f, R.color.card, "去开启").apply {
+            typeface = MEDIUM; gravity = Gravity.CENTER; setTextColor(android.graphics.Color.WHITE)
+            background = GradientDrawable().apply { cornerRadius = dp(14f); setColor(getColor(R.color.accent)) }
+            setOnClickListener { openAccessibility() }
+        }, LinearLayout.LayoutParams(-1, dp(46)))
+    }
+
+    private fun open(page: Class<*>) = startActivity(Intent(this, page))
+    private fun openAccessibility() = startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+
+    /** Like the phone's own hidden options: five taps on the version. */
+    private fun countTap() {
+        if (settings.developer || ++taps < 5) return
+        settings.developer = true
+        Toast.makeText(this, "已打开开发者选项", Toast.LENGTH_SHORT).show()
         update()
     }
 
-    override fun onResume() { super.onResume(); report.post(refresh) }
-    override fun onPause() { report.removeCallbacks(refresh); super.onPause() }
+    override fun onResume() { super.onResume(); openedAt = SystemClock.uptimeMillis(); content.post(refresh) }
+    override fun onPause() { content.removeCallbacks(refresh); super.onPause() }
+
+    private fun allowed(): Boolean {
+        val list = android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        val me = ComponentName(this, ProbeService::class.java)
+        return list.orEmpty().split(':').any { ComponentName.unflattenFromString(it) == me }
+    }
 
     private fun update() {
-        status.text = if (ProbeService.instance == null) "还没有开启：请在无障碍设置里启用 Seasonfall" else "来回晃手机，就能清空屏幕"
-        season.visibility = if (settings.auto) View.VISIBLE else View.GONE
-        if (settings.auto) {
-            val next = SolarTerms.nextChange(LocalDate.now())
-            val s = SolarTerms.season(next)
-            season.text = "按节气换季，现在是${Season.today().label}；${next.monthValue} 月 ${next.dayOfMonth} 日${s.term}换成${s.label}"
+        val allowed = allowed()
+        // The service needs a moment to start; only then is its absence worth a message.
+        val works = ProbeService.instance != null || (allowed && SystemClock.uptimeMillis() - openedAt < 4000)
+        permission.visibility = if (works) View.GONE else View.VISIBLE
+        val said = when {
+            allowed -> "无障碍权限开着，但服务没有运行。请把它关掉，再重新打开一次。"
+            Build.VERSION.SDK_INT >= 33 -> "在无障碍设置里打开 Seasonfall，才能落在图标和卡片上。如果提示“受限设置”，先到它的应用信息页，在右上角菜单里允许。"
+            else -> "在无障碍设置里打开 Seasonfall，才能落在图标和卡片上。"
         }
-        val up = Stats.connectedAt.let { if (it == 0L) "未连接" else "已运行 ${(SystemClock.elapsedRealtime() - it) / 1000} 秒" }
-        report.text = """
-            |${Build.MODEL}, Android ${Build.VERSION.RELEASE}，服务$up
-            |CPU 占单核 ${Stats.cpuPercent()}%（清空统计后重新计算）
-            |帧间隔 ${Stats.frameMs.summary("ms")}
-            |物理 ${Stats.physicsMs.summary("ms")}
-            |绘制 ${Stats.drawMs.summary("ms")}
-            |扫描 ${Stats.scanMs.summary("ms")}
-            |跟随查询 ${Stats.pollMs.summary("ms")}
-            |节点 ${Stats.rawNodes} → 物体 ${Stats.objects}（${Stats.scene}）
-            |点这里清空统计
-        """.trimMargin()
+        if (advice.text.toString() != said) advice.text = said
+        access.state(if (works) "已开启" else if (allowed) "未运行" else "未开启")
+        val next = SolarTerms.nextChange(LocalDate.now())
+        val s = SolarTerms.season(next)
+        auto.summary = "现在是${Season.today().label}，${next.monthValue} 月 ${next.dayOfMonth} 日${s.term}换成${s.label}"
+        developer.visibility = if (settings.developer) View.VISIBLE else View.GONE
     }
 }
