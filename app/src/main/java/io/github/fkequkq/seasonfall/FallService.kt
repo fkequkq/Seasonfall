@@ -2,6 +2,7 @@ package io.github.fkequkq.seasonfall
 
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -82,6 +83,8 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
                 Intent.ACTION_SCREEN_OFF -> screenOn = false
                 // The date may have changed meanwhile.
                 Intent.ACTION_SCREEN_ON -> { screenOn = true; applySettings() }
+                // The icons fly in now.
+                Intent.ACTION_USER_PRESENT -> calmAt = SystemClock.uptimeMillis() + 1300
                 else -> applySettings()
             }
             updateRunning()
@@ -99,7 +102,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         followThread = HandlerThread("scroll").also { it.start() }
         followWorker = Handler(followThread.looper)
         registerReceiver(screenReceiver, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT)
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             addAction(Intent.ACTION_DATE_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED); addAction(Intent.ACTION_TIME_CHANGED)
         })
@@ -242,7 +245,10 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         v.visibility = if (on) View.VISIBLE else View.GONE
         updateOrb()
         main.removeCallbacks(recheck)
-        if (on) { queueScan(0); main.postDelayed(recheck, RECHECK) } else {
+        if (on) {
+            shapes.retry(SystemClock.uptimeMillis())
+            queueScan(0); main.postDelayed(recheck, RECHECK)
+        } else {
             stopFollowing(); v.tracker.clear(); v.world.clearSnow()
             if (blocked && screenOn) main.postDelayed(recheck, 1500)
         }
@@ -488,10 +494,13 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
     private var unseen: List<UiBox> = emptyList()
     /** Failed screenshots in a row; protected windows never allow one. */
     private var failures = 0
+    /** Opening animations are over at this time. */
+    private var calmAt = 0L
 
     /** Replaces guessed corner radii by measured ones and asks for a look when a new kind of object shows up. */
     private fun refine(r: InterfaceScanner.Result): List<UiBox> {
-        if (r.scene != scene) failures = 0
+        val now = SystemClock.uptimeMillis()
+        if (r.scene != scene) { failures = 0; calmAt = maxOf(calmAt, now + 700); shapes.retry(now) }
         val guess = Build.VERSION.SDK_INT < 30 || failures >= 3
         val new = ArrayList<UiBox>()
         val out = r.boxes.mapNotNull { b ->
@@ -512,6 +521,8 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
     private fun queueLook() {
         if (Build.VERSION.SDK_INT < 30 || lookQueued) return
         lookQueued = true
+        val now = SystemClock.uptimeMillis()
+        val pause = unseen.minOfOrNull { shapes.wait(app(scene), it.width, it.height, now) } ?: 0
         main.postDelayed({
             lookQueued = false
             val v = view
@@ -520,11 +531,19 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
                 val stop = runCatching { scanner.blockedAppVisible() }.getOrDefault(true)
                 main.post { if (stop) setBlocked(true) else if (v.running) { if (still()) look(v) else queueLook() } }
             } }
-        }, 450)
+        }, maxOf(450, pause))
     }
 
-    /** The picture and the known positions only belong together when nothing has moved for a while. */
-    private fun still() = following == 0 && !scanRunning && SystemClock.uptimeMillis() - lastMovement > 500
+    /**
+     * The picture and the known positions only belong together when nothing has moved for a while. Ripples, falling
+     * heaps and the lock screen would hide the edges.
+     */
+    private fun still(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val busy = view?.world?.let { it.waving || it.motionReason() == 1 } ?: true
+        return following == 0 && !scanRunning && !busy && now - lastMovement > 500 && now >= calmAt &&
+            !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    }
 
     @RequiresApi(30)
     private fun look(v: SnowOverlayView) {
@@ -562,13 +581,16 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
                     failures = 0
                     // Several objects of one size: a clear result counts, however many are unclear.
                     val clear = found.filter { it.second != null }
-                    for ((b, r) in clear) shapes.looked(app(at), b.width, b.height, r)
+                    for ((b, r) in clear) shapes.looked(app(at), b.width, b.height, r, asked, b.certain)
                     for ((b, _) in found.filter { it.second == null }.distinctBy { it.first.width.toInt() / 4 to it.first.height.toInt() / 4 })
-                        shapes.looked(app(at), b.width, b.height, null)
+                        shapes.looked(app(at), b.width, b.height, null, asked, b.certain)
                     queueScan(0)
                 }
             }
-            override fun onFailure(code: Int) { main.post { failures++; queueScan(0) } }
+            override fun onFailure(code: Int) { main.post {
+                // Asking too soon says nothing about whether this window allows pictures.
+                if (code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) queueLook() else { failures++; queueScan(0) }
+            } }
         })
     }
 
