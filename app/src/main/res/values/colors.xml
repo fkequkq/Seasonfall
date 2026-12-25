@@ -8,4 +8,5 @@
     <color name="accent">#0D7BF2</color>
     <color name="off">#E3E3E3</color>
     <color name="track">#EDEDED</color>
+    <color name="icon_ground">#FDE4EB</color>
 </resources>

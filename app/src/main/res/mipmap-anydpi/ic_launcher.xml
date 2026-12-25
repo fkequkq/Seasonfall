@@ -1,0 +1,6 @@
+<!-- The picture fills the whole area, so launchers can cut out any shape. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/icon_ground" />
+    <foreground android:drawable="@mipmap/icon_art" />
+    <monochrome android:drawable="@mipmap/icon_outline" />
+</adaptive-icon>
