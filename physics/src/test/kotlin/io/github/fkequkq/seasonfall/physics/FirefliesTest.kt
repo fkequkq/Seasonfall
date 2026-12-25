@@ -92,12 +92,13 @@ class FirefliesTest {
         else assertFalse("stays unless its rest was over", w.flies.state[i] == Fireflies.FLEE)
     }
 
-    @Test fun theFanChasesAllAway() {
-        val w = world(); w.run(30f)
-        val c = Cleaner(w); c.start(780f, 1000f)
-        var t = 0f
-        while (c.active) { c.step(dt); w.advance(dt); t += dt; assertTrue(t < 7f) }
-        w.run(1.5f)
-        assertTrue("left ${w.present().size}", w.present().size <= 4)
+    @Test fun theShockWaveBlowsAllAway() {
+        // Different moments, so some are always on their way towards the centre.
+        for (seconds in 20..60 step 2) {
+            val w = world(); w.run(seconds.toFloat())
+            val here = w.present()
+            w.blast(540f, 1000f); w.run(2f)
+            assertEquals("after $seconds s", emptyList<Int>(), w.present().filter { it in here })
+        }
     }
 }

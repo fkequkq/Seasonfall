@@ -44,9 +44,9 @@ class MainActivity : Page("Seasonfall", back = false) {
         picker.visibility = if (settings.auto) View.GONE else View.VISIBLE
         card(auto, manual, picker)
 
-        caption("清扫与效果")
+        caption("互动与效果")
         card(
-            Row(this, "显示扫把", "点一下自动清扫，夏天是团扇").switch(settings.broom) { settings.broom = it },
+            Row(this, "魔法光球", "点一下发出冲击波，弹开所有东西；拖动可以放到任意位置").switch(settings.orb) { settings.orb = it },
             Row(this, "效果调节").link { open(TuningActivity::class.java) },
             Row(this, "不飘落的应用").link { open(BlacklistActivity::class.java) },
         )

@@ -44,7 +44,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
     private lateinit var blacklist: Blacklist
     private lateinit var scanner: InterfaceScanner
     private var view: SnowOverlayView? = null
-    private var handle: Broom.Handle? = null
+    private var handle: Orb.Handle? = null
     private val handleRect = Rect()
     private var hidden = false
     /** A blacklisted app is visible: no overlay, no reading, no screenshots. */
@@ -137,7 +137,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
     override fun dump(fd: java.io.FileDescriptor, out: java.io.PrintWriter, args: Array<out String>?) {
         out.println("cpu ${Stats.cpuPercent()}% of one core, running=${view?.running} blocked=$blocked objects=${Stats.objects} flakes=${view?.world?.count}")
         out.println("frame ${Stats.frameMs.summary("ms")}")
-        out.println("frames calm/shake/falling/moving/loose/scroll/broom ${Stats.reasons.joinToString("/")}")
+        out.println("frames calm/shake/falling/moving/loose/scroll/orb ${Stats.reasons.joinToString("/")}")
         out.println("physics ${Stats.physicsMs.summary("ms")}")
         out.println("draw ${Stats.drawMs.summary("ms")}")
         out.println("scan ${Stats.scanMs.summary("ms")}")
@@ -148,7 +148,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         runCatching { windows.firstOrNull { it.type == 1 }?.root }.getOrNull()?.let { out.println("root visible=${it.isVisibleToUser} children=${it.childCount}") }
         if (args?.contains("list") == true) { Stats.listNodes = true; main.post { queueScan(0, force = true) } }
         if (args?.contains("clear") == true) main.post { view?.motion?.onShake?.invoke() }
-        view?.broom?.let { out.println("broom ${it.x.toInt()},${it.y.toInt()}") }
+        view?.orb?.let { out.println("orb ${it.x.toInt()},${it.y.toInt()}") }
         if (args?.contains("nodes") == true) Stats.nodeList.toList().forEach { out.println("  $it") }
         if (args?.contains("objects") == true) {
             out.println("gap $contentGap scanned ${SystemClock.uptimeMillis() - lastScan} ms ago, following=$following")
@@ -175,19 +175,21 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         val v = SnowOverlayView(this, MotionInput(this) { display.rotation })
+        v.orb.shareX = settings.orbX; v.orb.shareY = settings.orbY
+        v.orb.onPlaced = settings::placeOrb
         try {
             wm.addView(v, lp)
             view = v
             applySettings()
-            attachBroom(v)
+            attachOrb(v)
         } catch (e: RuntimeException) {
             Log.w(TAG, "overlay refused", e)
         }
     }
 
-    /** A small touchable window over the resting broom; everything else stays untouched by the overlay. */
-    private fun attachBroom(v: SnowOverlayView) {
-        val h = Broom.Handle(this, v.broom)
+    /** A small touchable window over the resting orb; everything else stays untouched by the overlay. */
+    private fun attachOrb(v: SnowOverlayView) {
+        val h = Orb.Handle(this, v.orb)
         val lp = WindowManager.LayoutParams(
             1, 1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -195,23 +197,23 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
             PixelFormat.TRANSLUCENT,
         )
         lp.gravity = Gravity.TOP or Gravity.START
-        lp.title = "SeasonfallBroom"
+        lp.title = "SeasonfallOrb"
         if (Build.VERSION.SDK_INT >= 30) lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         h.visibility = View.GONE
         wm.addView(h, lp)
         handle = h
-        v.onBroomRest = {
-            v.broom.bounds(handleRect)
+        v.onOrbRest = {
+            v.orb.bounds(handleRect)
             lp.x = handleRect.left; lp.y = handleRect.top; lp.width = handleRect.width(); lp.height = handleRect.height()
             wm.updateViewLayout(h, lp)
         }
-        updateBroom()
+        updateOrb()
     }
 
-    private fun updateBroom() {
+    private fun updateOrb() {
         val v = view ?: return
-        v.broom.visible = settings.broom
-        handle?.visibility = if (settings.broom && v.running) View.VISIBLE else View.GONE
+        v.orb.visible = settings.orb
+        handle?.visibility = if (settings.orb && v.running) View.VISIBLE else View.GONE
     }
 
     /** Rare safety check for layout changes that no event reported. */
@@ -238,7 +240,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         v.running = on
         // GONE releases the window surface, so nothing at all lies above the app.
         v.visibility = if (on) View.VISIBLE else View.GONE
-        updateBroom()
+        updateOrb()
         main.removeCallbacks(recheck)
         if (on) { queueScan(0); main.postDelayed(recheck, RECHECK) } else {
             stopFollowing(); v.tracker.clear(); v.world.clearSnow()
@@ -269,7 +271,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         if (view == null) return
         if (p === blacklist.prefs) { blacklist.forget(); checkForeground(0); return }
         applySettings()
-        updateBroom()
+        updateOrb()
         updateRunning()
     }
 

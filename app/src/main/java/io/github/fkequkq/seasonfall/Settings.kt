@@ -14,9 +14,15 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("enabled", true)
         set(v) = prefs.edit().putBoolean("enabled", v).apply()
 
-    var broom: Boolean
-        get() = prefs.getBoolean("broom", true)
-        set(v) = prefs.edit().putBoolean("broom", v).apply()
+    /** The orb that sends out shock waves. Whoever had hidden the broom before it does not get it uninvited. */
+    var orb: Boolean
+        get() = prefs.getBoolean("orb", prefs.getBoolean("broom", true))
+        set(v) = prefs.edit().putBoolean("orb", v).apply()
+
+    /** Where the orb was put, as shares of the screen. */
+    val orbX get() = prefs.getFloat("orbX", 1f)
+    val orbY get() = prefs.getFloat("orbY", 0.66f)
+    fun placeOrb(x: Float, y: Float) = prefs.edit().putFloat("orbX", x).putFloat("orbY", y).apply()
 
     /** 60 FPS also when only flakes are falling. */
     var smooth: Boolean

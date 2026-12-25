@@ -230,6 +230,23 @@ class Fireflies internal constructor(private val world: SnowWorld, seed: Long = 
         }
     }
 
+    /**
+     * A shock wave from (cx, cy) has reached the distance [r] and blows them out of the screen. Also catches those
+     * that flew towards the centre and slipped through the front between two steps.
+     */
+    internal fun blow(cx: Float, cy: Float, r: Float) {
+        for (i in 0 until count) {
+            if (state[i] == AWAY || state[i] == FLEE && leaving[i]) continue
+            val dx = x[i] - cx
+            val dy = y[i] - cy
+            val d = hypot(dx, dy)
+            if (d >= r) continue
+            val n = max(1f, d)
+            startle(i, dx / n, dy / n, leave = true)
+            vx[i] = dx / n * 700 * u; vy[i] = dy / n * 700 * u
+        }
+    }
+
     /** All leave the screen in different directions. */
     fun scatter() {
         for (i in 0 until count) if (state[i] != AWAY) {

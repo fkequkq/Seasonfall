@@ -16,10 +16,10 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
     val world = SnowWorld(u)
     val tracker = ObjectTracker(world)
     val renderer = SnowRenderer(u)
-    val broom = Broom(u, world).also { it.onGrab = ::wake; it.onOpen = { onBroomRest() } }
-    /** Called when the touch area of the broom has changed. */
-    var onBroomRest: () -> Unit = {}
-    private var broomMoved = true
+    val orb = Orb(u, world).also { it.onStart = ::wake }
+    /** Called when the orb has come to rest somewhere, so its touch area can follow. */
+    var onOrbRest: () -> Unit = {}
+    private var orbMoved = true
     init { motion.onShake = { world.clearAll(); wake() } }
     private val loc = IntArray(2)
     private var lastNs = 0L
@@ -36,13 +36,12 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
             if (field == v) return
             field = v
             lastNs = 0
-            if (v) { motion.start(); schedule(); invalidate() } else { motion.stop(); broom.rest(); invalidate() }
+            if (v) { motion.start(); schedule(); invalidate() } else { motion.stop(); orb.rest(); invalidate() }
         }
 
     fun setSeason(s: Season) {
         renderer.season = s
-        broom.fan = s == Season.SUMMER
-        broomMoved = true
+        orb.season = s
         world.restart()
         wake()
     }
@@ -54,8 +53,8 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
         // Waiting before the callback, instead of skipping frames, lets the CPU sleep in between.
         // Each delay ends a little before the display refresh that should show the frame.
         when {
-            fullRate || broom.active -> c.postFrameCallback(this)
-            smooth || !broom.resting || world.isLively() -> c.postFrameCallbackDelayed(this, 10)
+            fullRate || orb.active -> c.postFrameCallback(this)
+            smooth || !orb.resting || world.isLively() -> c.postFrameCallbackDelayed(this, 10)
             else -> c.postFrameCallbackDelayed(this, 27)
         }
     }
@@ -83,10 +82,10 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
         if (tracing && fullRate) tracker.tracks.filter { it.box.scrollers.isNotEmpty() }.take(3).let { some ->
             android.util.Log.d("SnowTrace", "${android.os.SystemClock.uptimeMillis()} frame " + some.joinToString { "#${it.id} ${it.x.toInt()},${it.y.toInt()}" })
         }
-        broom.frame(dt)
-        if (!broom.resting) broomMoved = true
-        else if (broomMoved) { broomMoved = false; onBroomRest() }
-        Stats.reasons[if (fullRate || broom.active) 5 else if (!broom.resting) 6 else world.motionReason()]++
+        orb.frame(dt)
+        if (!orb.resting) orbMoved = true
+        else if (orbMoved) { orbMoved = false; onOrbRest() }
+        Stats.reasons[if (fullRate || orb.active) 5 else if (!orb.resting) 6 else world.motionReason()]++
         Stats.physicsMs.add((System.nanoTime() - t) / 1e6f)
         invalidate()
         schedule()
@@ -95,8 +94,8 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         tracker.clear()
         world.resize(w.toFloat(), h.toFloat())
-        broom.place(w.toFloat(), h.toFloat())
-        broomMoved = true
+        orb.place(w.toFloat(), h.toFloat())
+        orbMoved = true
     }
 
     /** Boxes arrive in screen coordinates. */
@@ -111,7 +110,7 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
         if (!running) return
         val t = System.nanoTime()
         renderer.draw(c, world)
-        broom.draw(c)
+        orb.draw(c)
         Stats.drawMs.add((System.nanoTime() - t) / 1e6f)
     }
 

@@ -31,7 +31,7 @@ object Stats {
     val drawMs = Samples()
     val scanMs = Samples()
     val pollMs = Samples()
-    /** Frames by cause of their rate, see SnowWorld.motionReason; 5 scrolling or broom in hand, 6 broom gliding. */
+    /** Frames by cause of their rate, see SnowWorld.motionReason; 5 scrolling or orb in use, 6 orb gliding. */
     val reasons = IntArray(7)
     /** Diagnostics: the next scan records class and bounds of every element, never its text. */
     @Volatile var listNodes = false

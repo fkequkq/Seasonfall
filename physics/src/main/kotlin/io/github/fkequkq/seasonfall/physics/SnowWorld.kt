@@ -41,8 +41,13 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
 
     val flies = Fireflies(this)
 
-    /** What a broom pushes over an edge falls out of the screen instead of onto lower objects. */
-    var discard = false
+    /** A shock wave on its way across the screen: its centre, the radius it has reached, and 0..1 of its course. */
+    var waveX = 0f; private set
+    var waveY = 0f; private set
+    var waveR = 0f; private set
+    var waveShare = 1f; private set
+    val waving get() = waveShare < 1f
+    private var waveReach = 1f
 
     var width = 0f; private set
     var height = 0f; private set
@@ -140,6 +145,7 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
     /** Starts over, after another kind of matter was chosen. */
     fun restart() {
         clearSnow()
+        waveShare = 1f
         for (s in list) { s.held.fill(0f); s.fresh.fill(0f) }
         flies.reset()
         for (i in count - 1 downTo 0) kill(i)
@@ -219,6 +225,7 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
     /** 0 calm, 1 shake, 2 falling snow, 3 moving object, 4 sweeping. */
     fun motionReason(): Int {
         if (time < clearUntil) return 1
+        if (waving) return 2
         if (config.matter.flies && flies.startled()) return 2
         // Now and then a single lump slips off an edge by itself; that alone does not need a high rate.
         var falling = 0
@@ -249,6 +256,7 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
         applyShake(dt)
         sinkFloor(dt)
         applyTilt(dt)
+        if (waving) spreadWave(dt)
         spawnAmbient()
         updateVortex(dt)
         moveParticles(dt)
@@ -349,6 +357,9 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
     /** Falls in front of everything and leaves the screen. */
     private fun passes(i: Int) = slip[i] > PASS / 2
 
+    /** Thrown by a shock wave: also passes everything, but flies in a wide arc first. */
+    private fun flung(i: Int) = slip[i] > FLUNG / 2
+
     private fun terminal(i: Int) =
         if (fragment[i] && !config.matter.lumps && !passes(i)) config.matter.looseFall * (0.75f + 0.5f * phase[i] / 6.283f) * u
         else if (fragment[i]) (135 + 18 * min(5f, radius[i] / u)) * (if (passes(i)) 2.6f else 1f) * u
@@ -386,11 +397,11 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
             val oldY = py[i]
             val vt = terminal(i)
             if (fragment[i]) {
-                val k = GRAVITY * (if (passes(i)) 5 else 1) * u / vt
+                val k = GRAVITY * (if (flung(i)) 2.6f else if (passes(i)) 5f else 1f) * u / vt
                 val f = min(1f, k * dt)
                 pvy[i] += (vt - pvy[i]) * f
                 val swing = if (sway > 0 && !passes(i)) sway * 1.3f * swing(i) else 0f
-                pvx[i] += (tilt * vt + swing - pvx[i]) * min(1f, k * 0.45f * dt)
+                pvx[i] += (tilt * vt + swing - pvx[i]) * min(1f, k * (if (flung(i)) 0.12f else 0.45f) * dt)
             } else {
                 val depth = 0.55f + 0.35f * layer[i]
                 val turb = config.turbulence * 13 * u * depth
@@ -429,7 +440,7 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
                 resetFlake(i)
             } else if (fragment[i]) {
                 // Sweeps and shakes may throw snow off the sides; it is gone then.
-                if (py[i] > height + 30 * u || px[i] < -40 * u || px[i] > width + 40 * u) { kill(i); continue }
+                if (py[i] > height + 30 * u || flung(i) && py[i] < -40 * u || px[i] < -40 * u || px[i] > width + 40 * u) { kill(i); continue }
             } else {
                 if (py[i] > height + radius[i]) resetFlake(i)
                 val m = 0.05f * width
@@ -647,7 +658,6 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
     private fun drip(s: SnowSurface, col: Int, side: Int, m: Float): Boolean {
         val edge = if (side < 0) s.x - 2 * u else s.x + s.width + 2 * u
         val ok = emit(edge, s.topAt(col) + s.h[col] * 0.5f, s.vx + side * rnd(6f, 24f) * u, s.vy + rnd(0f, 20f) * u, m)
-        if (ok && discard) slip[count - 1] = PASS
         return ok
     }
 
@@ -698,6 +708,80 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
             }
             a = b
         }
+    }
+
+    // ---- Shock wave ----------------------------------------------------------------------
+
+    /** Sends a shock wave out from (x, y). Whatever it reaches is thrown away from there and leaves the screen. */
+    fun blast(x: Float, y: Float) {
+        waveX = x; waveY = y; waveR = 0f; waveShare = 0f
+        waveReach = max(hypot(max(x, width - x), max(y, height - y)), 1f) + 30 * u
+        handMass = 0f
+    }
+
+    private fun spreadWave(dt: Float) {
+        val before = waveR
+        waveShare = min(1f, waveShare + dt / WAVE_SECONDS)
+        waveR = waveReach * (1 - (1 - waveShare) * (1 - waveShare))
+        // Pieces in the air first: what is thrown up below must not be pushed twice.
+        for (i in 0 until count) {
+            val dx = px[i] - waveX
+            val dy = py[i] - waveY
+            val d = hypot(dx, dy)
+            // Loose pieces that come off an edge behind the front are caught as well.
+            if (d >= waveR || flung(i) || d < before && !fragment[i]) continue
+            val n = max(d, 1f)
+            val v = force(d) * (if (fragment[i]) 1f else 0.5f + 0.25f * layer[i])
+            pvx[i] = dx / n * v; pvy[i] = dy / n * v - 60 * u
+            // Flakes only drift aside for a moment; loose pieces are gone for good.
+            slip[i] = if (fragment[i]) FLUNG else 0.6f
+        }
+        val group = max(1, (15 * u / (CELL_DP * u)).toInt())
+        for (s in list) {
+            var a = 0
+            while (a < s.columns) {
+                val b = min(s.columns, a + group)
+                val x = s.x + (a + b) * 0.5f * s.cell
+                val y = s.topAt((a + b) / 2)
+                if (hypot(x - waveX, y - waveY) < waveR) fling(s, a, b)
+                a = b
+            }
+            if (!s.walls && hypot(s.x + s.width / 2 - waveX, s.y - waveY) < waveR) { s.spillLeft = 0f; s.spillRight = 0f }
+        }
+        if (config.matter.flies) flies.blow(waveX, waveY, waveR)
+    }
+
+    /** Speed given to something at distance [d]; the wave weakens on its way. */
+    private fun force(d: Float) = 760 * u * (1 - 0.45f * min(1f, d / waveReach))
+
+    /** Throws all snow in the columns [a, b) away from the centre of the wave. */
+    private fun fling(s: SnowSurface, a: Int, b: Int) {
+        var total = 0f
+        for (i in a until b) { total += s.h[i]; s.held[i] = 0f; s.fresh[i] = 0f; s.sliding[i] = false }
+        if (total <= 0f) return
+        total *= s.cell
+        var left = total
+        val piece = config.matter.pieceArea * u * u
+        while (left > 0.4f * u * u) {
+            val m = min(left, piece * rnd(0.25f, 1.1f))
+            val c = a + rng.nextInt(b - a)
+            val x = s.x + (c + rng.nextFloat()) * s.cell
+            val y = s.topAt(c) + s.h[c] * rng.nextFloat()
+            val dx = x - waveX
+            val dy = y - waveY
+            val d = max(1f, hypot(dx, dy))
+            val v = force(d) * rnd(0.6f, 1.25f)
+            val turn = rnd(-0.3f, 0.3f)
+            var vx = (dx * cos(turn) - dy * sin(turn)) / d * v
+            var vy = (dx * sin(turn) + dy * cos(turn)) / d * v - rnd(60f, 220f) * u
+            // Snow on the bottom cannot go down, so it splashes up.
+            if (s.walls) { vx *= 0.8f; vy = -v * rnd(0.35f, 0.85f) }
+            if (!emit(x, y, vx, vy, m)) break
+            slip[count - 1] = FLUNG
+            left -= m
+        }
+        compacted += left
+        for (i in a until b) s.h[i] = 0f
     }
 
     // ---- Sweeping ------------------------------------------------------------------------
@@ -771,7 +855,6 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
         val r = sqrt(m / PI.toFloat())
         val x = handX + handSide * (r * 0.6f + rnd(0f, 14f) * u)
         if (!emit(x, handY - r * rnd(0.2f, 1.4f), handSide * rnd(6f, 30f) * u, rnd(0f, 20f) * u, m)) return false
-        if (discard) slip[count - 1] = PASS
         handMass = max(0f, handMass - m)
         return true
     }
@@ -845,6 +928,9 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
         const val TILT_GRIP = 0.64f
         private const val CLEAR_SECONDS = 1.5f
         private const val PASS = 99f
+        private const val FLUNG = 400f
+        /** Seconds a shock wave takes to cross the screen. */
+        private const val WAVE_SECONDS = 1.1f
         private const val GRAVITY = 420f
         private const val MAX_STEP = 1f / 60
         private val WAVE = FloatArray(2048) { sin(it * 2 * PI.toFloat() / 2048) }
