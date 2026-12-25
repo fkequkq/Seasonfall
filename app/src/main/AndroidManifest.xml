@@ -22,12 +22,13 @@
             </intent-filter>
         </activity>
         <activity android:name=".GuideActivity" android:exported="false" android:label="开启 Seasonfall" />
+        <activity android:name=".KeepActivity" android:exported="false" android:label="防止被清理" />
         <activity android:name=".TuningActivity" android:exported="false" android:label="效果调节" />
         <activity android:name=".DeveloperActivity" android:exported="false" android:label="开发者选项" />
         <activity android:name=".SceneActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:screenOrientation="portrait" />
         <activity android:name=".BlacklistActivity" android:exported="false" android:label="不飘落的应用" android:windowSoftInputMode="adjustResize" />
         <service
-            android:name=".ProbeService"
+            android:name=".FallService"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -36,7 +37,7 @@
             </intent-filter>
             <meta-data
                 android:name="android.accessibilityservice"
-                android:resource="@xml/probe_service" />
+                android:resource="@xml/fall_service" />
         </service>
     </application>
 </manifest>

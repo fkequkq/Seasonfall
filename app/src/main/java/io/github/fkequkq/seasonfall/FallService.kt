@@ -1,0 +1,597 @@
+package io.github.fkequkq.seasonfall
+
+import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import android.view.Display
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.annotation.RequiresApi
+import io.github.fkequkq.seasonfall.physics.UiBox
+import kotlin.math.roundToInt
+
+/**
+ * Shows the snow above other apps and keeps it attached to their interface.
+ * Geometry is read on a worker thread; simulation and drawing stay on the main thread and never wait for it.
+ */
+class FallService : AccessibilityService(), SharedPreferences.OnSharedPreferenceChangeListener {
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var workerThread: HandlerThread
+    private lateinit var worker: Handler
+    private lateinit var followThread: HandlerThread
+    private lateinit var followWorker: Handler
+    private val follower = ScrollFollower()
+    private lateinit var wm: WindowManager
+    private lateinit var settings: Settings
+    private lateinit var blacklist: Blacklist
+    private lateinit var scanner: InterfaceScanner
+    private var view: SnowOverlayView? = null
+    private var handle: Broom.Handle? = null
+    private val handleRect = Rect()
+    private var hidden = false
+    /** A blacklisted app is visible: no overlay, no reading, no screenshots. */
+    private var blocked = false
+    private var checkQueued = false
+    private var screenOn = true
+
+    private var scanQueued = false
+    private var scanDue = 0L
+    private var scanRunning = false
+    /** Request that arrived during a scan. */
+    private var nextGap = Long.MAX_VALUE
+    /** Spacing of scans caused by content changes; grows while the changes move nothing. */
+    private var contentGap = SCAN_GAP
+    private var lastPrint = 0
+    private var lastScan = 0L
+    private var scene = ""
+    private var lookQueued = false
+    /** Hash of the scrolling area being followed, 0 when nothing scrolls. Main thread only. */
+    private var following = 0
+    private var lastMovement = 0L
+    private val scrollReader = ScrollReader()
+    private var areas: Map<String, Int> = emptyMap()
+    /** Elements of the scan that the snow is currently placed by. */
+    private var landmarks = Landmarks(emptyMap())
+    private var detecting = false
+    private var lastReading = 0L
+    private var lastDx = 0f
+    private var lastDy = 0f
+    private val moving get() = SystemClock.uptimeMillis() - lastMovement < STILL
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                Intent.ACTION_SCREEN_OFF -> screenOn = false
+                // The date may have changed meanwhile.
+                Intent.ACTION_SCREEN_ON -> { screenOn = true; applySettings() }
+                else -> applySettings()
+            }
+            updateRunning()
+        }
+    }
+
+    override fun onServiceConnected() {
+        wm = getSystemService(WindowManager::class.java)
+        settings = Settings(this)
+        if (!settings.ran) settings.ran = true
+        blacklist = Blacklist(this)
+        scanner = InterfaceScanner(this, blacklist)
+        workerThread = HandlerThread("geometry").also { it.start() }
+        worker = Handler(workerThread.looper)
+        followThread = HandlerThread("scroll").also { it.start() }
+        followWorker = Handler(followThread.looper)
+        registerReceiver(screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED); addAction(Intent.ACTION_TIME_CHANGED)
+        })
+        settings.prefs.registerOnSharedPreferenceChangeListener(this)
+        blacklist.prefs.registerOnSharedPreferenceChangeListener(this)
+        screenOn = getSystemService(PowerManager::class.java).isInteractive
+        Stats.connectedAt = SystemClock.elapsedRealtime()
+        instance = this
+        attach()
+        updateRunning()
+        Log.i(TAG, "connected sdk=${Build.VERSION.SDK_INT}")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) {
+            instance = null
+            settings.prefs.unregisterOnSharedPreferenceChangeListener(this)
+            blacklist.prefs.unregisterOnSharedPreferenceChangeListener(this)
+            unregisterReceiver(screenReceiver)
+            handle?.let { wm.removeViewImmediate(it) }
+            handle = null
+            view?.let { it.running = false; wm.removeViewImmediate(it) }
+            view = null
+            main.removeCallbacksAndMessages(null)
+            workerThread.quitSafely()
+            followThread.quitSafely()
+            Stats.connectedAt = 0
+        }
+        return false
+    }
+
+    override fun onInterrupt() = Unit
+
+    /** `adb shell dumpsys activity service io.github.fkequkq.seasonfall`: performance numbers only, no interface content. */
+    override fun dump(fd: java.io.FileDescriptor, out: java.io.PrintWriter, args: Array<out String>?) {
+        out.println("cpu ${Stats.cpuPercent()}% of one core, running=${view?.running} blocked=$blocked objects=${Stats.objects} flakes=${view?.world?.count}")
+        out.println("frame ${Stats.frameMs.summary("ms")}")
+        out.println("frames calm/shake/falling/moving/loose/scroll/broom ${Stats.reasons.joinToString("/")}")
+        out.println("physics ${Stats.physicsMs.summary("ms")}")
+        out.println("draw ${Stats.drawMs.summary("ms")}")
+        out.println("scan ${Stats.scanMs.summary("ms")}")
+        view?.motion?.let { out.println("shakes ${it.shakes}, strongest ${it.shake.peak} m/s2, longest series ${it.shake.longest}, needed ${it.shake.threshold}") }
+        out.println("poll ${Stats.pollMs.summary("ms")}")
+        out.println("nodes ${Stats.rawNodes} windows ${runCatching { windows.joinToString { "${it.type}${if (it.root == null) " no access" else ""}" } }.getOrNull()}")
+        if (args?.contains("reset") == true) { Stats.reset(); view?.motion?.shake?.clearStatistics() }
+        runCatching { windows.firstOrNull { it.type == 1 }?.root }.getOrNull()?.let { out.println("root visible=${it.isVisibleToUser} children=${it.childCount}") }
+        if (args?.contains("list") == true) { Stats.listNodes = true; main.post { queueScan(0, force = true) } }
+        if (args?.contains("clear") == true) main.post { view?.motion?.onShake?.invoke() }
+        view?.broom?.let { out.println("broom ${it.x.toInt()},${it.y.toInt()}") }
+        if (args?.contains("nodes") == true) Stats.nodeList.toList().forEach { out.println("  $it") }
+        if (args?.contains("objects") == true) {
+            out.println("gap $contentGap scanned ${SystemClock.uptimeMillis() - lastScan} ms ago, following=$following")
+            out.println("waiting for a look: ${unseen.size}, failures $failures")
+            for (t in view?.tracker?.tracks.orEmpty()) t.box.let { b ->
+                val m = view?.world?.surface(t.id)?.mass() ?: 0f
+                out.println("  #${t.id} ${t.x.toInt()},${t.y.toInt()} ${b.width.toInt()}x${b.height.toInt()} r=${b.radius.toInt()} z=${b.z} certain=${b.certain} looked=${shapes.fit(app(scene), b.width, b.height)?.radius} snow=${m.toInt()}")
+            }
+        }
+    }
+
+    private fun attach() {
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT,
+        )
+        lp.title = "Seasonfall"
+        lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30)
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val v = SnowOverlayView(this, MotionInput(this) { display.rotation })
+        try {
+            wm.addView(v, lp)
+            view = v
+            applySettings()
+            attachBroom(v)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "overlay refused", e)
+        }
+    }
+
+    /** A small touchable window over the resting broom; everything else stays untouched by the overlay. */
+    private fun attachBroom(v: SnowOverlayView) {
+        val h = Broom.Handle(this, v.broom)
+        val lp = WindowManager.LayoutParams(
+            1, 1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.title = "SeasonfallBroom"
+        if (Build.VERSION.SDK_INT >= 30) lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        h.visibility = View.GONE
+        wm.addView(h, lp)
+        handle = h
+        v.onBroomRest = {
+            v.broom.bounds(handleRect)
+            lp.x = handleRect.left; lp.y = handleRect.top; lp.width = handleRect.width(); lp.height = handleRect.height()
+            wm.updateViewLayout(h, lp)
+        }
+        updateBroom()
+    }
+
+    private fun updateBroom() {
+        val v = view ?: return
+        v.broom.visible = settings.broom
+        handle?.visibility = if (settings.broom && v.running) View.VISIBLE else View.GONE
+    }
+
+    /** Rare safety check for layout changes that no event reported. */
+    private val recheck = object : Runnable {
+        override fun run() {
+            if (blocked) {
+                if (screenOn) { checkForeground(0); main.postDelayed(this, 1500) }
+                return
+            }
+            if (view?.running != true) return
+            if (following == 0) queueScan(RECHECK / 2)
+            main.postDelayed(this, if (contentGap > SCAN_GAP) RECHECK * 2 else RECHECK)
+        }
+    }
+
+    private fun updateRunning() {
+        val v = view ?: return
+        val on = settings.enabled && screenOn && !hidden && !blocked
+        if (on == v.running) {
+            // Already hidden for another reason: still watch for the blacklisted app to go away.
+            if (blocked && screenOn) { main.removeCallbacks(recheck); main.postDelayed(recheck, 1500) }
+            return
+        }
+        v.running = on
+        // GONE releases the window surface, so nothing at all lies above the app.
+        v.visibility = if (on) View.VISIBLE else View.GONE
+        updateBroom()
+        main.removeCallbacks(recheck)
+        if (on) { queueScan(0); main.postDelayed(recheck, RECHECK) } else {
+            stopFollowing(); v.tracker.clear(); v.world.clearSnow()
+            if (blocked && screenOn) main.postDelayed(recheck, 1500)
+        }
+    }
+
+    private fun setBlocked(value: Boolean) {
+        if (blocked == value) return
+        blocked = value
+        scene = ""
+        updateRunning()
+    }
+
+    /** Looks at package names only. */
+    private fun checkForeground(delay: Long) {
+        if (checkQueued) return
+        checkQueued = true
+        main.postDelayed({
+            worker.post {
+                val now = runCatching { scanner.blockedAppVisible() }.getOrDefault(true)
+                main.post { checkQueued = false; setBlocked(now) }
+            }
+        }, delay)
+    }
+
+    override fun onSharedPreferenceChanged(p: SharedPreferences?, key: String?) {
+        if (view == null) return
+        if (p === blacklist.prefs) { blacklist.forget(); checkForeground(0); return }
+        applySettings()
+        updateBroom()
+        updateRunning()
+    }
+
+    private fun applySettings() {
+        val v = view ?: return
+        val c = v.world.config
+        settings.apply(c)
+        v.renderer.debug = settings.debug
+        if (v.renderer.season != settings.season) v.setSeason(settings.season)
+        val saver = getSystemService(PowerManager::class.java).isPowerSaveMode
+        if (saver) c.flakeCount /= 2
+        v.smooth = settings.smooth && !saver
+        // The slider sets how firmly snow holds; a shake follows the same setting.
+        v.motion.shake.threshold = (6.5f * c.stability).coerceIn(3.5f, 11f)
+    }
+
+    /** The test scene shows its own snow. */
+    fun setHidden(value: Boolean) { hidden = value; updateRunning() }
+
+    // ---- Interface geometry ----------------------------------------------------------------
+
+    /** Numbers only. Off unless `adb shell setprop log.tag.SnowTrace DEBUG` was set before the service started. */
+    private val tracing = Log.isLoggable("SnowTrace", Log.DEBUG)
+    private inline fun trace(text: () -> String) { if (tracing) Log.d("SnowTrace", "${SystemClock.uptimeMillis()} ${text()}") }
+
+    override fun onAccessibilityEvent(e: AccessibilityEvent) {
+        trace { "event ${e.eventType} t=${e.eventTime} c=${e.contentChangeTypes} ${e.className?.toString()?.substringAfterLast('.')} pos=${e.scrollX},${e.scrollY} d=${e.scrollDeltaX},${e.scrollDeltaY} f=$following" }
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) e.packageName?.let { scanner.lastOpened = it.toString() }
+        if (blocked) {
+            if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) checkForeground(80)
+            return
+        }
+        if (view?.running != true) return
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && e.packageName?.toString()?.let { it in blacklist } == true) {
+            // Hide first, then verify: the app may be opening right now.
+            setBlocked(true)
+            return
+        }
+        if (e.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) contentGap = SCAN_GAP
+        when (e.eventType) {
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> { shiftByEvent(e, true); detect(SCAN_GAP) }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> { shiftByEvent(e, false); detect(contentGap) }
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> onClicked(e)
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> { queueScan(40, force = true); queueScanLater(450); queueScanLater(1200) }
+            else -> queueScan(contentGap)
+        }
+    }
+
+    private fun onClicked(e: AccessibilityEvent) {
+        worker.post {
+            val n = e.source ?: return@post
+            val r = Rect().also(n::getBoundsInScreen)
+            main.post {
+                val v = view ?: return@post
+                v.tracker.at(r.exactCenterX(), r.exactCenterY())?.let { v.world.knock(it.id, 0.45f) }
+            }
+        }
+    }
+
+    /** Lists often spring back or collapse a header after the last event, so look again a little later. */
+    private fun settle() { queueScan(0); queueScanLater(350); queueScanLater(900) }
+
+    private fun queueScanLater(delay: Long) { main.postDelayed({ queueScan(0) }, delay) }
+
+    /**
+     * An urgent request moves an already waiting scan forward. While something scrolls, positions change during
+     * the scan and the follower knows better, so the scan waits for [movementEnd] unless a new window needs it.
+     */
+    private fun queueScan(gap: Long, force: Boolean = false) {
+        if (moving && !force) return
+        if (scanRunning) { nextGap = minOf(nextGap, gap); return }
+        val due = maxOf(SystemClock.uptimeMillis(), lastScan + gap)
+        if (scanQueued && due >= scanDue) return
+        scanQueued = true
+        scanDue = due
+        main.removeCallbacks(scanTask)
+        main.postAtTime(scanTask, due)
+    }
+
+    private val scanTask = Runnable { startScan() }
+
+    private fun startScan() {
+        scanQueued = false
+        lastScan = SystemClock.uptimeMillis()
+        val v = view
+        if (v == null || !v.running || v.width == 0) return
+        val w = v.width
+        val h = v.height
+        val density = resources.displayMetrics.density
+        scanRunning = true
+        worker.post {
+            val result = runCatching { scanner.scan(w, h, density) }.onFailure { Log.w(TAG, "scan failed", it) }.getOrNull()
+            main.post {
+                scanRunning = false
+                trace { "scan began=$lastScan moved=${lastMovement > lastScan} n=${result?.boxes?.size} " + result?.boxes?.filter { it.scrollers.isNotEmpty() }?.take(8)?.joinToString { "${it.left.toInt()},${it.top.toInt()}" } }
+                if (result != null && result.blocked) setBlocked(true)
+                else if (result != null && result.scene == scene && lastMovement > lastScan) {
+                    // Read during a movement: these positions are already wrong. movementEnd asks again.
+                    if (!moving) nextGap = 0
+                } else if (result != null && view?.running == true) {
+                    areas = result.areas
+                    if (following != 0) stopFollowing()
+                    landmarks = result.landmarks
+                    val print = fingerprint(result)
+                    val changed = print != lastPrint
+                    // Videos and clocks report changes all the time without moving anything.
+                    contentGap = if (print == lastPrint) minOf(contentGap * 2, MAX_SCAN_GAP) else SCAN_GAP
+                    lastPrint = print
+                    view?.show(refine(result), result.scene)
+                    scene = result.scene
+                    // Positions differ from the previous scan, so they may still be changing.
+                    if (changed) detect(0)
+                }
+                val again = nextGap
+                nextGap = Long.MAX_VALUE
+                if (again != Long.MAX_VALUE) queueScan(again)
+            }
+        }
+    }
+
+    private fun fingerprint(r: InterfaceScanner.Result): Int {
+        var k = r.scene.hashCode()
+        for (b in r.boxes) {
+            k = k * 31 + b.left.toInt(); k = k * 31 + b.top.toInt()
+            k = k * 31 + b.width.toInt(); k = k * 31 + b.height.toInt()
+        }
+        return k
+    }
+
+    /** Something in the interface moves right now. */
+    private fun moved() {
+        lastMovement = SystemClock.uptimeMillis()
+        view?.fullRate = true
+        main.removeCallbacks(movementEnd)
+        main.postDelayed(movementEnd, STILL + 5)
+    }
+
+    private val movementEnd = Runnable { stopFollowing(); settle() }
+
+    /** Moves the snow by the distance contained in the event while no exact reading is available. */
+    private fun shiftByEvent(e: AccessibilityEvent, scrolled: Boolean) {
+        if (Build.VERSION.SDK_INT < 28) return
+        val area = InterfaceScanner.areaKey(e.windowId, e.className?.toString() ?: return)
+        val id = areas[area] ?: return
+        val m = scrollReader.read(area, scrolled, e.scrollX, e.scrollY, e.scrollDeltaX, e.scrollDeltaY, e.eventTime) ?: return
+        if (following != 0 && SystemClock.uptimeMillis() - lastReading < 60) return
+        // Lists report the distance up to a tenth of a second late; a reading may already contain it.
+        if (!scrollReader.exact(area)) return
+        moved()
+        trace { "shift ${m.dx},${m.dy} in ${m.seconds}" }
+        view?.tracker?.shift(id, m.dx, m.dy, m.seconds)
+    }
+
+    /** Checks with one quick reading whether content has moved; follows it if so and asks for a scan if not. */
+    private fun detect(gap: Long) {
+        if (following != 0 || detecting) return
+        val marks = landmarks
+        if (marks.byArea.isEmpty()) { queueScan(gap); return }
+        detecting = true
+        followWorker.post {
+            val o = runCatching { follower.detect(marks) }.getOrNull()
+            main.post {
+                detecting = false
+                if (view?.running != true) return@post
+                trace { "detect ${o?.dx},${o?.dy}" }
+                if (marks !== landmarks) { detect(gap); return@post }
+                if (o == null) { queueScan(gap); return@post }
+                following = o.area
+                apply(o)
+                follow(marks)
+            }
+        }
+    }
+
+    private fun apply(o: ScrollFollower.Offset) {
+        lastReading = SystemClock.uptimeMillis()
+        if (o.dx != lastDx || o.dy != lastDy) moved()
+        lastDx = o.dx; lastDy = o.dy
+        view?.tracker?.offset(o.area, o.dx, o.dy, o.seconds)
+    }
+
+    private fun follow(marks: Landmarks) {
+        val started = SystemClock.uptimeMillis()
+        followWorker.post {
+            val t0 = System.nanoTime()
+            val o = runCatching { follower.next(marks) }.getOrNull()
+            Stats.pollMs.add((System.nanoTime() - t0) / 1e6f)
+            main.post {
+                if (following == 0 || marks !== landmarks || view?.running != true) return@post
+                trace { "at ${o?.dx},${o?.dy} in ${o?.seconds}" }
+                // Every known element has left the screen; movementEnd looks for new ones.
+                if (o == null) {
+                    view?.tracker?.left(following)
+                    following = 0; landmarks = Landmarks(emptyMap())
+                    return@post
+                }
+                apply(o)
+                main.postDelayed({ if (following != 0) follow(marks) }, (started + 9 - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            }
+        }
+    }
+
+    private fun stopFollowing() {
+        following = 0
+        lastDx = 0f; lastDy = 0f
+        view?.fullRate = false
+    }
+
+    // ---- Looking at the screen ---------------------------------------------------------------
+
+    private val shapes = Shapes()
+    private fun app(scene: String) = scene.substringBefore('#')
+    /** Objects of the latest scan whose shape is still unknown. */
+    private var unseen: List<UiBox> = emptyList()
+    /** Failed screenshots in a row; protected windows never allow one. */
+    private var failures = 0
+
+    /** Replaces guessed corner radii by measured ones and asks for a look when a new kind of object shows up. */
+    private fun refine(r: InterfaceScanner.Result): List<UiBox> {
+        if (r.scene != scene) failures = 0
+        val guess = Build.VERSION.SDK_INT < 30 || failures >= 3
+        val new = ArrayList<UiBox>()
+        val out = r.boxes.mapNotNull { b ->
+            val m = shapes.fit(app(r.scene), b.width, b.height)
+            when {
+                m == null -> if (guess) b else { new += b; null }
+                // Looked at the screen and found no edge: a touch area or text row, not an object.
+                m.radius.isNaN() -> if (b.certain) b else null
+                else -> UiBox(b.left + m.left, b.top + m.top, b.width - m.left - m.right, b.height - 2 * m.top, m.radius, b.z, b.scrollers, b.certain)
+            }
+        }
+        unseen = new
+        if (new.isNotEmpty() || r.scene != scene) queueLook()
+        return out
+    }
+
+    /** One screenshot when the window or its objects change. It stays in memory and is discarded immediately. */
+    private fun queueLook() {
+        if (Build.VERSION.SDK_INT < 30 || lookQueued) return
+        lookQueued = true
+        main.postDelayed({
+            lookQueued = false
+            val v = view
+            if (v != null && v.running) { if (!still()) queueLook() else worker.post {
+                // Checked again right before the picture is taken.
+                val stop = runCatching { scanner.blockedAppVisible() }.getOrDefault(true)
+                main.post { if (stop) setBlocked(true) else if (v.running) { if (still()) look(v) else queueLook() } }
+            } }
+        }, 450)
+    }
+
+    /** The picture and the known positions only belong together when nothing has moved for a while. */
+    private fun still() = following == 0 && !scanRunning && SystemClock.uptimeMillis() - lastMovement > 500
+
+    @RequiresApi(30)
+    private fun look(v: SnowOverlayView) {
+        val at = scene
+        val asked = SystemClock.uptimeMillis()
+        val boxes = unseen
+        val width = v.width
+        val density = resources.displayMetrics.density
+        takeScreenshot(Display.DEFAULT_DISPLAY, { worker.post(it) }, object : TakeScreenshotCallback {
+            override fun onSuccess(s: ScreenshotResult) {
+                val buffer = s.hardwareBuffer
+                val found = ArrayList<Pair<UiBox, Fit?>>()
+                val light: Boolean
+                try {
+                    val hw = Bitmap.wrapHardwareBuffer(buffer, s.colorSpace) ?: return
+                    val bmp = hw.copy(Bitmap.Config.ARGB_8888, false)
+                    hw.recycle()
+                    light = brightness(bmp) > 175
+                    val k = bmp.width / width.toFloat()
+                    for (b in boxes) {
+                        val pixel = { x: Int, y: Int -> if (x < 0 || y < 0 || x >= bmp.width || y >= bmp.height) 0 else bmp.getPixel(x, y) }
+                        val r = ContourFit.radius(b.left * k, b.top * k, b.width * k, b.height * k, density * k, pixel)
+                        found += b to when {
+                            r != null -> Fit(r / k)
+                            b.certain -> null
+                            else -> ContourFit.inside(b.left * k, b.top * k, b.width * k, b.height * k, density * k, pixel)
+                                ?.let { Fit(it.radius / k, it.left / k, it.top / k, it.right / k) }
+                        }
+                    }
+                    bmp.recycle()
+                } finally { buffer.close() }
+                main.post {
+                    if (at != scene || lastMovement > asked) { queueLook(); return@post }
+                    view?.renderer?.lightBackground = light
+                    failures = 0
+                    // Several objects of one size: a clear result counts, however many are unclear.
+                    val clear = found.filter { it.second != null }
+                    for ((b, r) in clear) shapes.looked(app(at), b.width, b.height, r)
+                    for ((b, _) in found.filter { it.second == null }.distinctBy { it.first.width.toInt() / 4 to it.first.height.toInt() / 4 })
+                        shapes.looked(app(at), b.width, b.height, null)
+                    queueScan(0)
+                }
+            }
+            override fun onFailure(code: Int) { main.post { failures++; queueScan(0) } }
+        })
+    }
+
+    private fun brightness(bmp: Bitmap): Long {
+        var sum = 0L
+        var n = 0
+        for (y in bmp.height / 20 until bmp.height step bmp.height / 40)
+            for (x in bmp.width / 40 until bmp.width step bmp.width / 20) {
+                val p = bmp.getPixel(x, y)
+                sum += (p shr 16 and 255) * 3 + (p shr 8 and 255) * 6 + (p and 255)
+                n++
+            }
+        return sum / n / 10
+    }
+
+    companion object {
+        private const val TAG = "Seasonfall"
+        private const val SCAN_GAP = 150L
+        /** Without movement for this long, a scroll counts as finished. */
+        private const val STILL = 200L
+        private const val MAX_SCAN_GAP = 400L
+        private const val RECHECK = 4000L
+        /** Set only between connect and unbind. */
+        @SuppressLint("StaticFieldLeak")
+        @Volatile var instance: FallService? = null
+            private set
+    }
+}
