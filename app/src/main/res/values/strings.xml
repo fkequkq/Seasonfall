@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Seasonfall</string>
+    <string name="service_description">在其他应用上方显示飘雪，并读取界面元素的位置、类型和滚动情况，让雪积在图标和卡片上。不读取文字内容。界面变化时会偶尔截一次屏，只在手机内存里判断背景深浅和物体轮廓，随后立即丢弃。应用没有联网权限。</string>
+</resources>
