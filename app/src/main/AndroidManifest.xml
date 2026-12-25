@@ -21,6 +21,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".GuideActivity" android:exported="false" android:label="开启 Seasonfall" />
         <activity android:name=".TuningActivity" android:exported="false" android:label="效果调节" />
         <activity android:name=".DeveloperActivity" android:exported="false" android:label="开发者选项" />
         <activity android:name=".SceneActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:screenOrientation="portrait" />

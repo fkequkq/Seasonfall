@@ -3,7 +3,6 @@ package com.snowtouch.probe
 import android.content.Intent
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -37,15 +36,14 @@ class BlacklistActivity : Page("不飘落的应用") {
         root.addView(text(13f, R.color.text_weak, "打开开关的应用里不飘落，也不会读取界面或截屏。银行、支付、密码类应用已默认打开。").apply {
             setPadding(dp(28), dp(4), dp(28), dp(12)); setLineSpacing(0f, 1.15f)
         })
-        fun rounded(r: Float) = GradientDrawable().apply { cornerRadius = dp(r); setColor(getColor(R.color.card)) }
         val search = EditText(this).apply {
-            hint = "搜索应用"; isSingleLine = true; textSize = 16f; background = rounded(16f)
+            hint = "搜索应用"; isSingleLine = true; textSize = 16f; background = rounded(16f, R.color.card)
             setTextColor(getColor(R.color.text)); setHintTextColor(getColor(R.color.text_weak)); setPadding(pad, 0, pad, 0)
         }
         root.addView(search, LinearLayout.LayoutParams(-1, dp(46)).apply { setMargins(dp(12), 0, dp(12), dp(12)) })
         val empty = text(14f, R.color.text_weak, "正在读取应用…").apply { gravity = Gravity.CENTER; setPadding(pad, pad * 2, pad, pad) }
         val list = ListView(this).apply {
-            divider = null; isVerticalScrollBarEnabled = false; background = rounded(18f); clipToOutline = true
+            divider = null; isVerticalScrollBarEnabled = false; background = rounded(18f, R.color.card); clipToOutline = true
             selector = ColorDrawable(getColor(R.color.pressed))
             adapter = this@BlacklistActivity.adapter
             setOnItemClickListener { _, row, i, _ -> toggle(shown[i], row as Row) }

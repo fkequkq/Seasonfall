@@ -12,7 +12,8 @@
   - `InterfaceScanner`、`GeometryFilter`：读取元素位置并筛出可见物体，不请求文字内容。
   - `SnowOverlayView`、`SnowRenderer`、`Broom`：绘制。雪层不接收触摸，只有扫把所在的小窗口可以按住。
   - `MotionInput`：线性加速度和重力传感器，仅在下雪时开启。
-  - `Page`：设置页的共用样式（大标题、圆角卡片、开关、滑块，深色模式跟随系统）；`MainActivity`、`TuningActivity`（效果调节）、`BlacklistActivity`、`DeveloperActivity`（连点 5 次版本号出现）。
+  - `Relief`：雪堆的明暗和投影，光从左上方来，只在雪堆形状变化时重算（安卓 10 以下没有这层效果）。
+  - `Page`：设置页的共用样式（大标题、圆角卡片、开关、滑块，深色模式跟随系统）；`MainActivity`、`GuideActivity`（没有无障碍权限时先出现，开启后自动关闭）、`TuningActivity`（效果调节）、`BlacklistActivity`、`DeveloperActivity`（连点 5 次版本号出现）。
   - `SceneActivity`：不依赖任何权限的测试场景，在开发者选项里。
 
 黑名单（`Blacklist`）中的应用可见时，雪层和扫把会移除，只读取窗口的包名，不扫描界面、不截屏。银行、支付、钱包、证券、验证器和密码管理类应用按名称默认加入；系统权限和安装对话框始终排除。微信、淘宝等应用内部的支付页面无法单独识别。

@@ -75,6 +75,14 @@ abstract class Page(private val heading: String, private val back: Boolean = tru
         content.addView(text(13f, R.color.text_weak, value).apply { setPadding(dp(16), dp(8), dp(16), dp(8)); isAccessibilityHeading = true })
     }
 
+    protected fun rounded(radius: Float, color: Int) = GradientDrawable().apply { cornerRadius = dp(radius); setColor(getColor(color)) }
+
+    protected fun button(label: String, action: () -> Unit) = text(16f, R.color.text, label).apply {
+        typeface = MEDIUM; gravity = Gravity.CENTER; setTextColor(android.graphics.Color.WHITE)
+        background = rounded(16f, R.color.accent)
+        setOnClickListener { action() }
+    }
+
     protected fun card(vararg rows: View): LinearLayout = Card(this).apply {
         for (r in rows) addView(r, LinearLayout.LayoutParams(-1, -2))
         content.addView(this, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })

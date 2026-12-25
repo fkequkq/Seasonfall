@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -143,6 +144,11 @@ class SnowRenderer(private val u: Float) {
         m.setScale(0.75f, 0.75f)
         m.postTranslate(-seed * 62f, -15f)
         p.shader = BitmapShader(shade, Shader.TileMode.REPEAT, Shader.TileMode.MIRROR).apply { setLocalMatrix(m) }
+        c.drawPath(o, p)
+        // Lit from the upper left like the drifts.
+        p.shader = RadialGradient(mid * 0.7f, mid * 0.62f, mid * 1.25f,
+            intArrayOf(Color.argb(210, 255, 255, 255), Color.argb(20, 98, 132, 194), Color.argb(125, 98, 132, 194)),
+            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
         c.drawPath(o, p)
         p.shader = null
         p.style = Paint.Style.STROKE; p.strokeWidth = 2.6f; p.color = Color.rgb(184, 205, 233)
@@ -286,6 +292,7 @@ class SnowRenderer(private val u: Float) {
     private inner class Picture(s: SnowSurface) {
         val path = Path()
         val layer = Layer()
+        val relief = Relief(u)
         private var light = false
         private var season = Season.WINTER
         /** Smoothed heights, for placing single pieces. */
@@ -327,6 +334,7 @@ class SnowRenderer(private val u: Float) {
             layer.invalidate()
             top = Float.MAX_VALUE; bottom = -Float.MAX_VALUE
             path.rewind()
+            relief.clear()
             if (soft.size < n) { soft = FloatArray(n); temp = FloatArray(n) }
             // Blur only for drawing; the simulation keeps its own heights.
             System.arraycopy(h, 0, soft, 0, n)
@@ -351,6 +359,7 @@ class SnowRenderer(private val u: Float) {
                 if (i - a < 3) continue
                 for (q in a until i) { top = min(top, s.drop[q] - soft[q]); bottom = max(bottom, s.drop[q]) }
                 drift(path, s, a, i)
+                if (season.art == null) relief.add(a, i, n, s.cell, leftEnd(s, a), rightEnd(s, i), !s.walls, { s.drop[it] - soft[it] }, { s.drop[it] + sag(s, it) })
             }
         }
     }
@@ -364,13 +373,15 @@ class SnowRenderer(private val u: Float) {
         c.translate(s.x, s.y)
         // Room for the overhang at both ends, the sagging lower edge and the outline.
         val m = ((if (art != null) art.pileMax * 1.5f + 2 else 6f) * u).toInt() + 1
-        p.layer.draw(c, -m, p.top.toInt() - m, s.width.toInt() + 1 + m, p.bottom.toInt() + 1 + m) {
+        p.layer.draw(c, -m, p.top.toInt() - m, s.width.toInt() + 1 + m, p.bottom.toInt() + 1 + (if (art != null) m else m + (7 * u).toInt())) {
             if (art != null) { pile(it, p, s, art); return@draw }
+            p.relief.drawShadow(it)
             rim.alpha = ((if (lightBackground) 150 else 70) * opacity).toInt()
             it.drawPath(p.path, rim)
             body.shader = p.shader
             body.alpha = (255 * opacity).toInt()
             it.drawPath(p.path, body)
+            p.relief.drawShade(it, p.path)
         }
         c.restore()
     }
@@ -437,15 +448,18 @@ class SnowRenderer(private val u: Float) {
         return min(4.5f * u, soft[i] * 0.4f) * (0.65f + 0.35f * sin(p * 0.09f)) + 0.6f * u
     }
 
+    /** Thick ends bulge over the object's sides. */
+    private fun leftEnd(s: SnowSurface, a: Int) = a * s.cell - (if (a == 0) min(4 * u, soft[a] * 0.5f) else 0f)
+    private fun rightEnd(s: SnowSurface, b: Int) = b * s.cell + (if (b == s.columns) min(4 * u, soft[b - 1] * 0.5f) else 0f)
+
     /** Adds one connected drift between columns [a, b). */
     private fun drift(path: Path, s: SnowSurface, a: Int, b: Int) {
         val cell = s.cell
         fun cx(i: Int) = (i + 0.5f) * cell
         fun top(i: Int) = s.drop[i] - soft[i]
         fun low(i: Int) = s.drop[i] + sag(s, i)
-        // Thick ends bulge over the object's sides.
-        val left = cx(a) - 0.5f * cell - (if (a == 0) min(4 * u, soft[a] * 0.5f) else 0f)
-        val right = cx(b - 1) + 0.5f * cell + (if (b == s.columns) min(4 * u, soft[b - 1] * 0.5f) else 0f)
+        val left = leftEnd(s, a)
+        val right = rightEnd(s, b)
         val startY = (top(a) + low(a)) / 2
         path.moveTo(left, startY)
         var px = left
