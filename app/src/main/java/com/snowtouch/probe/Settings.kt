@@ -23,9 +23,18 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("smooth", false)
         set(v) = prefs.edit().putBoolean("smooth", v).apply()
 
-    var season: Season
-        get() = Season.entries.firstOrNull { it.name == prefs.getString("season", null) } ?: Season.WINTER
+    /** The season follows the date. Whoever chose one before this existed keeps it. */
+    var auto: Boolean
+        get() = prefs.getBoolean("auto", !prefs.contains("season"))
+        set(v) = prefs.edit().putBoolean("auto", v).apply()
+
+    /** The season chosen by hand. */
+    var chosen: Season
+        get() = Season.entries.firstOrNull { it.name == prefs.getString("season", null) } ?: Season.today()
         set(v) = prefs.edit().putString("season", v.name).apply()
+
+    /** The season to show now. */
+    val season get() = if (auto) Season.today() else chosen
 
     var debug: Boolean
         get() = prefs.getBoolean("debug", false)
@@ -34,7 +43,7 @@ class Settings(context: Context) {
     fun get(s: Slider) = prefs.getInt(s.key, s.default)
     fun set(s: Slider, v: Int) = prefs.edit().putInt(s.key, v).apply()
     /** The season is a choice, not an adjustment, so it stays. */
-    fun reset() { val s = season; prefs.edit().clear().putString("season", s.name).apply() }
+    fun reset() { val a = auto; val s = chosen; prefs.edit().clear().putBoolean("auto", a).putString("season", s.name).apply() }
 
     /** Sliders run from 0 to 100. */
     fun apply(c: SnowConfig) {

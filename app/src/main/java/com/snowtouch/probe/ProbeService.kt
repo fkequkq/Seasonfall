@@ -80,7 +80,8 @@ class ProbeService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
                 Intent.ACTION_SCREEN_OFF -> screenOn = false
-                Intent.ACTION_SCREEN_ON -> screenOn = true
+                // The date may have changed meanwhile.
+                Intent.ACTION_SCREEN_ON -> { screenOn = true; applySettings() }
                 else -> applySettings()
             }
             updateRunning()
@@ -99,6 +100,7 @@ class ProbeService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED); addAction(Intent.ACTION_TIME_CHANGED)
         })
         settings.prefs.registerOnSharedPreferenceChangeListener(this)
         blacklist.prefs.registerOnSharedPreferenceChangeListener(this)
