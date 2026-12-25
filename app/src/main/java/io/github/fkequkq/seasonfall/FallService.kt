@@ -21,7 +21,6 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
-import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -45,13 +44,21 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
     private lateinit var blacklist: Blacklist
     private lateinit var scanner: InterfaceScanner
     private var view: SnowOverlayView? = null
+    private lateinit var layerParams: WindowManager.LayoutParams
+    private var layerAdded = false
     private var handle: Orb.Handle? = null
+    private lateinit var handleParams: WindowManager.LayoutParams
+    private var handleAdded = false
     private val handleRect = Rect()
     private var hidden = false
     /** A blacklisted app is visible: no overlay, no reading, no screenshots. */
     private var blocked = false
     private var checkQueued = false
-    private var screenOn = true
+    /** The screen is on and unlocked. Off, dozing, asking for a fingerprint and the lock screen all count as closed. */
+    private var open = false
+    private lateinit var power: PowerManager
+    private lateinit var keyguard: KeyguardManager
+    private lateinit var displays: DisplayManager
 
     private var scanQueued = false
     private var scanDue = 0L
@@ -80,19 +87,41 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
-                Intent.ACTION_SCREEN_OFF -> screenOn = false
-                // The date may have changed meanwhile.
-                Intent.ACTION_SCREEN_ON -> { screenOn = true; applySettings() }
-                // The icons fly in now.
-                Intent.ACTION_USER_PRESENT -> calmAt = SystemClock.uptimeMillis() + 1300
+                Intent.ACTION_SCREEN_OFF, Intent.ACTION_USER_PRESENT -> Unit
+                // After the screen was off, the date may have changed too.
                 else -> applySettings()
             }
-            updateRunning()
+            checkOpen()
         }
+    }
+
+    /** Broadcasts about the screen can be seconds late; the display itself reports at once. */
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) checkOpen() }
+        override fun onDisplayAdded(id: Int) = Unit
+        override fun onDisplayRemoved(id: Int) = Unit
+    }
+
+    private val openCheck = Runnable { checkOpen() }
+
+    private fun checkOpen() {
+        val lit = power.isInteractive && displays.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON
+        val now = lit && !keyguard.isKeyguardLocked
+        main.removeCallbacks(openCheck)
+        // The message about unlocking can be late as well.
+        if (lit && !now) main.postDelayed(openCheck, 300)
+        if (now == open) return
+        open = now
+        // The icons fly in now.
+        if (now) calmAt = SystemClock.uptimeMillis() + 1300
+        updateRunning()
     }
 
     override fun onServiceConnected() {
         wm = getSystemService(WindowManager::class.java)
+        power = getSystemService(PowerManager::class.java)
+        keyguard = getSystemService(KeyguardManager::class.java)
+        displays = getSystemService(DisplayManager::class.java)
         settings = Settings(this)
         if (!settings.ran) settings.ran = true
         blacklist = Blacklist(this)
@@ -109,11 +138,11 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         })
         settings.prefs.registerOnSharedPreferenceChangeListener(this)
         blacklist.prefs.registerOnSharedPreferenceChangeListener(this)
-        screenOn = getSystemService(PowerManager::class.java).isInteractive
+        displays.registerDisplayListener(displayListener, main)
         Stats.connectedAt = SystemClock.elapsedRealtime()
         instance = this
         attach()
-        updateRunning()
+        checkOpen()
         Log.i(TAG, "connected sdk=${Build.VERSION.SDK_INT}")
     }
 
@@ -123,9 +152,11 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
             settings.prefs.unregisterOnSharedPreferenceChangeListener(this)
             blacklist.prefs.unregisterOnSharedPreferenceChangeListener(this)
             unregisterReceiver(screenReceiver)
-            handle?.let { wm.removeViewImmediate(it) }
+            displays.unregisterDisplayListener(displayListener)
+            view?.running = false
+            showHandle(false)
+            showLayer(false)
             handle = null
-            view?.let { it.running = false; wm.removeViewImmediate(it) }
             view = null
             main.removeCallbacksAndMessages(null)
             workerThread.quitSafely()
@@ -177,17 +208,39 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30)
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val display = displays.getDisplay(Display.DEFAULT_DISPLAY)
         val v = SnowOverlayView(this, MotionInput(this) { display.rotation })
         v.orb.shareX = settings.orbX; v.orb.shareY = settings.orbY
         v.orb.onPlaced = settings::placeOrb
+        layerParams = lp
+        view = v
+        applySettings()
+        attachOrb(v)
+    }
+
+    /**
+     * Adds or removes the window itself. Hiding only the view would wait for the next frame, which may not come while
+     * the screen turns off: the last picture would then stay above the fingerprint prompt.
+     */
+    private fun showLayer(on: Boolean) {
+        val v = view ?: return
+        if (on == layerAdded) return
         try {
-            wm.addView(v, lp)
-            view = v
-            applySettings()
-            attachOrb(v)
+            if (on) wm.addView(v, layerParams) else wm.removeViewImmediate(v)
+            layerAdded = on
         } catch (e: RuntimeException) {
             Log.w(TAG, "overlay refused", e)
+        }
+    }
+
+    private fun showHandle(on: Boolean) {
+        val h = handle ?: return
+        if (on == handleAdded) return
+        try {
+            if (on) wm.addView(h, handleParams) else wm.removeViewImmediate(h)
+            handleAdded = on
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "orb refused", e)
         }
     }
 
@@ -203,28 +256,26 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         lp.gravity = Gravity.TOP or Gravity.START
         lp.title = "SeasonfallOrb"
         if (Build.VERSION.SDK_INT >= 30) lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-        h.visibility = View.GONE
-        wm.addView(h, lp)
+        handleParams = lp
         handle = h
         v.onOrbRest = {
             v.orb.bounds(handleRect)
             lp.x = handleRect.left; lp.y = handleRect.top; lp.width = handleRect.width(); lp.height = handleRect.height()
-            wm.updateViewLayout(h, lp)
+            if (handleAdded) wm.updateViewLayout(h, lp)
         }
-        updateOrb()
     }
 
     private fun updateOrb() {
         val v = view ?: return
         v.orb.visible = settings.orb
-        handle?.visibility = if (settings.orb && v.running) View.VISIBLE else View.GONE
+        showHandle(settings.orb && v.running)
     }
 
     /** Rare safety check for layout changes that no event reported. */
     private val recheck = object : Runnable {
         override fun run() {
             if (blocked) {
-                if (screenOn) { checkForeground(0); main.postDelayed(this, 1500) }
+                if (open) { checkForeground(0); main.postDelayed(this, 1500) }
                 return
             }
             if (view?.running != true) return
@@ -235,15 +286,16 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
 
     private fun updateRunning() {
         val v = view ?: return
-        val on = settings.enabled && screenOn && !hidden && !blocked
+        val on = settings.enabled && open && !hidden && !blocked
         if (on == v.running) {
             // Already hidden for another reason: still watch for the blacklisted app to go away.
-            if (blocked && screenOn) { main.removeCallbacks(recheck); main.postDelayed(recheck, 1500) }
+            if (blocked && open) { main.removeCallbacks(recheck); main.postDelayed(recheck, 1500) }
             return
         }
-        v.running = on
-        // GONE releases the window surface, so nothing at all lies above the app.
-        v.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) showLayer(true)
+        v.running = on && layerAdded
+        // Without a window nothing at all lies above the app.
+        if (!on) showLayer(false)
         updateOrb()
         main.removeCallbacks(recheck)
         if (on) {
@@ -251,7 +303,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
             queueScan(0); main.postDelayed(recheck, RECHECK)
         } else {
             stopFollowing(); v.tracker.clear(); v.world.clearSnow()
-            if (blocked && screenOn) main.postDelayed(recheck, 1500)
+            if (blocked && open) main.postDelayed(recheck, 1500)
         }
     }
 
@@ -293,7 +345,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         settings.apply(c)
         v.renderer.debug = settings.debug
         if (v.renderer.season != settings.season) v.setSeason(settings.season)
-        val saver = getSystemService(PowerManager::class.java).isPowerSaveMode
+        val saver = power.isPowerSaveMode
         if (saver) c.flakeCount /= 2
         v.smooth = settings.smooth && !saver
         // The slider sets how firmly snow holds; a shake follows the same setting.
@@ -312,6 +364,8 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         trace { "event ${e.eventType} t=${e.eventTime} c=${e.contentChangeTypes} ${e.className?.toString()?.substringAfterLast('.')} pos=${e.scrollX},${e.scrollY} d=${e.scrollDeltaX},${e.scrollDeltaY} f=$following" }
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) e.packageName?.let { scanner.lastOpened = it.toString() }
+        // The lock screen appearing or leaving is a window change.
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) checkOpen()
         if (blocked) {
             if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) checkForeground(80)
             return
@@ -566,7 +620,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         val now = SystemClock.uptimeMillis()
         val busy = view?.world?.let { it.waving || it.motionReason() == 1 } ?: true
         return following == 0 && !scanRunning && !busy && now - lastMovement > 500 && now >= calmAt &&
-            !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+            !keyguard.isKeyguardLocked
     }
 
     @RequiresApi(30)
