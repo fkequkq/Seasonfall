@@ -97,6 +97,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         if (!settings.ran) settings.ran = true
         blacklist = Blacklist(this)
         scanner = InterfaceScanner(this, blacklist)
+        loadShapes()
         workerThread = HandlerThread("geometry").also { it.start() }
         worker = Handler(workerThread.looper)
         followThread = HandlerThread("scroll").also { it.start() }
@@ -155,7 +156,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         if (args?.contains("nodes") == true) Stats.nodeList.toList().forEach { out.println("  $it") }
         if (args?.contains("objects") == true) {
             out.println("gap $contentGap scanned ${SystemClock.uptimeMillis() - lastScan} ms ago, following=$following")
-            out.println("waiting for a look: ${unseen.size}, failures $failures")
+            out.println("waiting for a look: ${unseen.size}, failures $failures, restored shapes ${shapes.restored}")
             for (t in view?.tracker?.tracks.orEmpty()) t.box.let { b ->
                 val m = view?.world?.surface(t.id)?.mass() ?: 0f
                 out.println("  #${t.id} ${t.x.toInt()},${t.y.toInt()} ${b.width.toInt()}x${b.height.toInt()} r=${b.radius.toInt()} z=${b.z} certain=${b.certain} looked=${shapes.fit(app(scene), b.width, b.height)?.radius} snow=${m.toInt()}")
@@ -275,7 +276,12 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
 
     override fun onSharedPreferenceChanged(p: SharedPreferences?, key: String?) {
         if (view == null) return
-        if (p === blacklist.prefs) { blacklist.forget(); checkForeground(0); return }
+        if (p === blacklist.prefs) {
+            blacklist.forget()
+            shapes.drop { it in blacklist }; saveShapes()
+            checkForeground(0)
+            return
+        }
         applySettings()
         updateOrb()
         updateRunning()
@@ -490,7 +496,22 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
 
     private val shapes = Shapes()
     private fun app(scene: String) = scene.substringBefore('#')
-    /** Objects of the latest scan whose shape is still unknown. */
+    private val shapeMemory by lazy { getSharedPreferences("shapes", MODE_PRIVATE) }
+    /** Sizes in px only hold for one display setting. */
+    private val display get() = resources.displayMetrics.let { "1 ${minOf(it.widthPixels, it.heightPixels)} ${it.densityDpi}" }
+
+    private fun loadShapes() {
+        if (shapeMemory.getString("display", null) != display) return
+        shapes.read(shapeMemory.getString("shapes", null) ?: return)
+        shapes.drop { it in blacklist }
+        saveShapes()
+    }
+
+    private fun saveShapes() {
+        if (shapes.dirty) shapeMemory.edit().putString("display", display).putString("shapes", shapes.write()).apply()
+    }
+
+    /** Objects of the latest scan whose shape is still unknown or not confirmed. */
     private var unseen: List<UiBox> = emptyList()
     /** Failed screenshots in a row; protected windows never allow one. */
     private var failures = 0
@@ -509,7 +530,10 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
                 m == null -> if (guess) b else { new += b; null }
                 // Looked at the screen and found no edge: a touch area or text row, not an object.
                 m.radius.isNaN() -> if (b.certain) b else null
-                else -> UiBox(b.left + m.left, b.top + m.top, b.width - m.left - m.right, b.height - 2 * m.top, m.radius, b.z, b.scrollers, b.certain)
+                else -> {
+                    if (!guess && shapes.unconfirmed(app(r.scene), b.width, b.height)) new += b
+                    UiBox(b.left + m.left, b.top + m.top, b.width - m.left - m.right, b.height - 2 * m.top, m.radius, b.z, b.scrollers, b.certain)
+                }
             }
         }
         unseen = new
@@ -584,6 +608,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
                     for ((b, r) in clear) shapes.looked(app(at), b.width, b.height, r, asked, b.certain)
                     for ((b, _) in found.filter { it.second == null }.distinctBy { it.first.width.toInt() / 4 to it.first.height.toInt() / 4 })
                         shapes.looked(app(at), b.width, b.height, null, asked, b.certain)
+                    saveShapes()
                     queueScan(0)
                 }
             }
