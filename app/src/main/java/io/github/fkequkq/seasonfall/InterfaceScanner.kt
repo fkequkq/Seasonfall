@@ -62,8 +62,12 @@ class InterfaceScanner(private val service: AccessibilityService, private val bl
         Stats.rawNodes = nodes.size
         Stats.objects = boxes.size
         Stats.scene = scene.substringBefore('#')
-        return Result(boxes, scene, areas = areas.filterValues { it != 0 }, landmarks = Landmarks(marks))
+        return Result(boxes, scene, areas = areas.filterValues { it != 0 }, landmarks = Landmarks(marks.mapValues { thin(it.value) }))
     }
+
+    /** Keeps some from every part of the area: whichever way it scrolls, one end leaves the screen first. */
+    private fun thin(all: List<Landmark>) =
+        if (all.size <= MAX_MARKS) all else List(MAX_MARKS) { all[it * (all.size - 1) / (MAX_MARKS - 1)] }
 
     /** True when any visible app window, including split screen and floating ones, is on the blacklist. */
     fun blockedAppVisible(): Boolean = service.windows.any {
@@ -97,7 +101,7 @@ class InterfaceScanner(private val service: AccessibilityService, private val bl
             // Whole, separate elements only: their position shows how far the area has moved.
             val inside = rect.left > clip.left && rect.right < clip.right || rect.top > clip.top && rect.bottom < clip.bottom
             val list = marks.getOrPut(scrollers.last()) { ArrayList() }
-            if (inside && rect.height() > 4 && rect.width() > 4 && rect.height() < clip.height() * 0.7f && list.size < 40)
+            if (inside && rect.height() > 4 && rect.width() > 4 && rect.height() < clip.height() * 0.7f)
                 list += Landmark(node, Rect(rect))
         }
         var inner = scrollers
@@ -114,6 +118,7 @@ class InterfaceScanner(private val service: AccessibilityService, private val bl
 
     companion object {
         private const val MAX_NODES = 1500
+        private const val MAX_MARKS = 40
         fun areaKey(window: Int, cls: String) = "$window $cls"
     }
 }

@@ -80,6 +80,8 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
     private var landmarks = Landmarks(emptyMap())
     private var detecting = false
     private var lastReading = 0L
+    /** Area and offset since the scan of [landmarks] that the snow has already been moved by. */
+    private var lastArea = 0
     private var lastDx = 0f
     private var lastDy = 0f
     private val moving get() = SystemClock.uptimeMillis() - lastMovement < STILL
@@ -190,7 +192,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
             out.println("waiting for a look: ${unseen.size}, failures $failures, restored shapes ${shapes.restored}")
             for (t in view?.tracker?.tracks.orEmpty()) t.box.let { b ->
                 val m = view?.world?.surface(t.id)?.mass() ?: 0f
-                out.println("  #${t.id} ${t.x.toInt()},${t.y.toInt()} ${b.width.toInt()}x${b.height.toInt()} r=${b.radius.toInt()} z=${b.z} certain=${b.certain} looked=${shapes.fit(app(scene), b.width, b.height)?.radius} snow=${m.toInt()}")
+                out.println("  #${t.id} ${t.x.toInt()},${t.y.toInt()} ${b.width.toInt()}x${b.height.toInt()} r=${b.radius.toInt()} z=${b.z} certain=${b.certain} looked=${shapes.fit(app(scene), b.width, b.height, b.certain)?.radius} snow=${m.toInt()}")
             }
         }
     }
@@ -440,7 +442,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
                 } else if (result != null && view?.running == true) {
                     areas = result.areas
                     if (following != 0) stopFollowing()
-                    landmarks = result.landmarks
+                    use(result.landmarks)
                     val print = fingerprint(result)
                     val changed = print != lastPrint
                     // Videos and clocks report changes all the time without moving anything.
@@ -477,6 +479,11 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
 
     private val movementEnd = Runnable { stopFollowing(); settle() }
 
+    private fun use(marks: Landmarks) {
+        landmarks = marks
+        lastArea = 0; lastDx = 0f; lastDy = 0f
+    }
+
     /** Moves the snow by the distance contained in the event while no exact reading is available. */
     private fun shiftByEvent(e: AccessibilityEvent, scrolled: Boolean) {
         if (Build.VERSION.SDK_INT < 28) return
@@ -488,7 +495,7 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         if (!scrollReader.exact(area)) return
         moved()
         trace { "shift ${m.dx},${m.dy} in ${m.seconds}" }
-        view?.tracker?.shift(id, m.dx, m.dy, m.seconds)
+        view?.tracker?.shift(id, m.dx, m.dy, m.seconds, SystemClock.uptimeMillis() / 1e3)
     }
 
     /** Checks with one quick reading whether content has moved; follows it if so and asks for a scan if not. */
@@ -497,8 +504,11 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         val marks = landmarks
         if (marks.byArea.isEmpty()) { queueScan(gap); return }
         detecting = true
+        val known = lastArea
+        val x = lastDx
+        val y = lastDy
         followWorker.post {
-            val o = runCatching { follower.detect(marks) }.getOrNull()
+            val o = runCatching { follower.detect(marks, known, x, y) }.getOrNull()
             main.post {
                 detecting = false
                 if (view?.running != true) return@post
@@ -514,9 +524,9 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
 
     private fun apply(o: ScrollFollower.Offset) {
         lastReading = SystemClock.uptimeMillis()
-        if (o.dx != lastDx || o.dy != lastDy) moved()
-        lastDx = o.dx; lastDy = o.dy
-        view?.tracker?.offset(o.area, o.dx, o.dy, o.seconds)
+        if (o.area != lastArea || o.dx != lastDx || o.dy != lastDy) moved()
+        lastArea = o.area; lastDx = o.dx; lastDy = o.dy
+        view?.tracker?.offset(o.area, o.dx, o.dy, o.at / 1e3)
     }
 
     private fun follow(marks: Landmarks) {
@@ -527,22 +537,23 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
             Stats.pollMs.add((System.nanoTime() - t0) / 1e6f)
             main.post {
                 if (following == 0 || marks !== landmarks || view?.running != true) return@post
-                trace { "at ${o?.dx},${o?.dy} in ${o?.seconds}" }
+                trace { "at ${o?.dx},${o?.dy} read=${o?.at}" }
                 // Every known element has left the screen; movementEnd looks for new ones.
                 if (o == null) {
                     view?.tracker?.left(following)
-                    following = 0; landmarks = Landmarks(emptyMap())
+                    following = 0; use(Landmarks(emptyMap()))
                     return@post
                 }
                 apply(o)
-                main.postDelayed({ if (following != 0) follow(marks) }, (started + 9 - SystemClock.uptimeMillis()).coerceAtLeast(0))
+                // Once its snow has fallen, only the end of the movement matters.
+                val pause = if (view?.tracker?.follows(o.area) == true) 9 else 50
+                main.postDelayed({ if (following != 0) follow(marks) }, (started + pause - SystemClock.uptimeMillis()).coerceAtLeast(0))
             }
         }
     }
 
     private fun stopFollowing() {
         following = 0
-        lastDx = 0f; lastDy = 0f
         view?.fullRate = false
     }
 
@@ -551,8 +562,8 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
     private val shapes = Shapes()
     private fun app(scene: String) = scene.substringBefore('#')
     private val shapeMemory by lazy { getSharedPreferences("shapes", MODE_PRIVATE) }
-    /** Sizes in px only hold for one display setting. */
-    private val display get() = resources.displayMetrics.let { "1 ${minOf(it.widthPixels, it.heightPixels)} ${it.densityDpi}" }
+    /** Sizes in px only hold for one display setting. The first number is the version of the format. */
+    private val display get() = resources.displayMetrics.let { "2 ${minOf(it.widthPixels, it.heightPixels)} ${it.densityDpi}" }
 
     private fun loadShapes() {
         if (shapeMemory.getString("display", null) != display) return
@@ -567,6 +578,8 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
 
     /** Objects of the latest scan whose shape is still unknown or not confirmed. */
     private var unseen: List<UiBox> = emptyList()
+    /** Scene whose brightness is known. */
+    private var litScene = ""
     /** Failed screenshots in a row; protected windows never allow one. */
     private var failures = 0
     /** Opening animations are over at this time. */
@@ -579,13 +592,13 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         val guess = Build.VERSION.SDK_INT < 30 || failures >= 3
         val new = ArrayList<UiBox>()
         val out = r.boxes.mapNotNull { b ->
-            val m = shapes.fit(app(r.scene), b.width, b.height)
+            val m = shapes.fit(app(r.scene), b.width, b.height, b.certain)
             when {
                 m == null -> if (guess) b else { new += b; null }
                 // Looked at the screen and found no edge: a touch area or text row, not an object.
                 m.radius.isNaN() -> if (b.certain) b else null
                 else -> {
-                    if (!guess && shapes.unconfirmed(app(r.scene), b.width, b.height)) new += b
+                    if (!guess && shapes.unconfirmed(app(r.scene), b.width, b.height, b.certain) && !covered(b)) new += b
                     UiBox(b.left + m.left, b.top + m.top, b.width - m.left - m.right, b.height - 2 * m.top, m.radius, b.z, b.scrollers, b.certain)
                 }
             }
@@ -595,12 +608,18 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
         return out
     }
 
+    /** The part of the picture that would show the edge of [b] shows snow. Flat snow on a round object looks like a flat object. */
+    private fun covered(b: UiBox) = view?.world?.let {
+        val density = resources.displayMetrics.density
+        it.covers(b.left, b.top - 4 * density, b.left + b.width, b.top + minOf(minOf(b.width, b.height) / 2, 60 * density))
+    } ?: true
+
     /** One screenshot when the window or its objects change. It stays in memory and is discarded immediately. */
     private fun queueLook() {
         if (Build.VERSION.SDK_INT < 30 || lookQueued) return
         lookQueued = true
         val now = SystemClock.uptimeMillis()
-        val pause = unseen.minOfOrNull { shapes.wait(app(scene), it.width, it.height, now) } ?: 0
+        val pause = unseen.minOfOrNull { shapes.wait(app(scene), it.width, it.height, it.certain, now) } ?: 0
         main.postDelayed({
             lookQueued = false
             val v = view
@@ -627,7 +646,9 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
     private fun look(v: SnowOverlayView) {
         val at = scene
         val asked = SystemClock.uptimeMillis()
-        val boxes = unseen
+        // What is hidden now gets its turn after a later scan.
+        val boxes = unseen.filterNot(::covered)
+        if (boxes.isEmpty() && at == litScene) return
         val width = v.width
         val density = resources.displayMetrics.density
         takeScreenshot(Display.DEFAULT_DISPLAY, { worker.post(it) }, object : TakeScreenshotCallback {
@@ -656,12 +677,14 @@ class FallService : AccessibilityService(), SharedPreferences.OnSharedPreference
                 main.post {
                     if (at != scene || lastMovement > asked) { queueLook(); return@post }
                     view?.renderer?.lightBackground = light
+                    litScene = at
                     failures = 0
-                    // Several objects of one size: a clear result counts, however many are unclear.
-                    val clear = found.filter { it.second != null }
-                    for ((b, r) in clear) shapes.looked(app(at), b.width, b.height, r, asked, b.certain)
-                    for ((b, _) in found.filter { it.second == null }.distinctBy { it.first.width.toInt() / 4 to it.first.height.toInt() / 4 })
-                        shapes.looked(app(at), b.width, b.height, null, asked, b.certain)
+                    // Several objects of one size: clear results count, however many are unclear, and the middle one decides.
+                    for (same in found.groupBy { (b, _) -> Triple(b.width.toInt() / 4, b.height.toInt() / 4, b.certain) }.values) {
+                        val clear = same.mapNotNull { it.second }.sortedBy { it.radius }
+                        val b = same[0].first
+                        shapes.looked(app(at), b.width, b.height, clear.getOrNull(clear.size / 2), asked, b.certain)
+                    }
                     saveShapes()
                     queueScan(0)
                 }

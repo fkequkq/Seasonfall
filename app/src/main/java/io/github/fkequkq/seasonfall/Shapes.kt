@@ -3,14 +3,14 @@ package io.github.fkequkq.seasonfall
 import kotlin.math.abs
 
 /**
- * Corner radii measured from the screen, by app and object size.
+ * Corner radii measured from the screen, by app, object size and kind: a round avatar may be as large as a square icon.
+ * "certain" is the kind, see [io.github.fkequkq.seasonfall.physics.UiBox].
  * An object stays bare until its shape is known: snow in its corners would be measured as part of it.
  */
 class Shapes {
-    private class Shape(val w: Float, val h: Float, var fit: Fit) {
+    private class Shape(val w: Float, val h: Float, val certain: Boolean, var fit: Fit) {
         var unclear = 0
         var known = false
-        var certain = false
         var last = 0L
         /** Read from the memory of an earlier run and not compared with the screen yet. */
         var stored = false
@@ -22,17 +22,17 @@ class Shapes {
     var dirty = false; private set
 
     /** Null while unknown; the radius is NaN when several looks showed no clear edge. */
-    fun fit(app: String, w: Float, h: Float): Fit? = find(app, w, h)?.let { if (it.known) it.fit else null }
+    fun fit(app: String, w: Float, h: Float, certain: Boolean): Fit? = find(app, w, h, certain)?.let { if (it.known) it.fit else null }
 
     /** The shape comes from an earlier run; one look should confirm it, as icons may have changed since. */
-    fun unconfirmed(app: String, w: Float, h: Float) = find(app, w, h)?.stored == true
+    fun unconfirmed(app: String, w: Float, h: Float, certain: Boolean) = find(app, w, h, certain)?.stored == true
 
     /**
      * Stores one look at the time [now] in ms; [fit] is null when no clear edge was seen. Looks in quick succession
      * see the same passing disturbance, so they count as one.
      */
     fun looked(app: String, w: Float, h: Float, fit: Fit?, now: Long, certain: Boolean) {
-        val s = find(app, w, h) ?: Shape(w, h, Fit(Float.NaN)).also {
+        val s = find(app, w, h, certain) ?: Shape(w, h, certain, Fit(Float.NaN)).also {
             if (apps.size > 40) apps.clear()
             apps.getOrPut(app) { ArrayList() }.apply { if (size > 60) clear() } += it
         }
@@ -49,14 +49,13 @@ class Shapes {
         if (fit != null) { s.fit = fit; s.known = true; dirty = true }
         else if (!s.known && (s.unclear == 0 || now - s.last >= pause(s.unclear))) {
             s.last = now
-            s.certain = certain
             if (++s.unclear > PAUSES.size) s.known = true
         }
     }
 
     /** How long to wait in ms before looking at such an object. */
-    fun wait(app: String, w: Float, h: Float, now: Long): Long {
-        val s = find(app, w, h) ?: return 0
+    fun wait(app: String, w: Float, h: Float, certain: Boolean, now: Long): Long {
+        val s = find(app, w, h, certain) ?: return 0
         return if (s.unclear == 0) 0 else (s.last + pause(s.unclear) - now).coerceAtLeast(0)
     }
 
@@ -76,12 +75,12 @@ class Shapes {
     /** Number of shapes from an earlier run that are in use. */
     var restored = 0; private set
 
-    /** All measured shapes as text: an app per line, then size, radius and margins of each shape. */
+    /** All measured shapes as text: an app per line, then size, radius, margins and kind of each shape. */
     fun write(): String {
         dirty = false
         return apps.entries.mapNotNull { (app, l) ->
             l.filter { it.known && !it.fit.radius.isNaN() }.takeIf { it.isNotEmpty() }?.joinToString(" ", "$app ") { s ->
-                listOf(s.w, s.h, s.fit.radius, s.fit.left, s.fit.top, s.fit.right).joinToString(",")
+                listOf(s.w, s.h, s.fit.radius, s.fit.left, s.fit.top, s.fit.right, if (s.certain) 1f else 0f).joinToString(",")
             }
         }.joinToString("\n")
     }
@@ -93,16 +92,16 @@ class Shapes {
             if (parts.size < 2 || parts[0].isEmpty()) continue
             val l = parts.drop(1).mapNotNull { p ->
                 val v = p.split(',').mapNotNull { it.toFloatOrNull()?.takeIf(Float::isFinite) }
-                if (v.size != 6 || v[0] <= 0 || v[1] <= 0 || v[2] !in 0f..minOf(v[0], v[1])) null
-                else Shape(v[0], v[1], Fit(v[2], v[3], v[4], v[5])).apply { known = true; stored = true }
+                if (v.size != 7 || v[0] <= 0 || v[1] <= 0 || v[2] !in 0f..minOf(v[0], v[1])) null
+                else Shape(v[0], v[1], v[6] == 1f, Fit(v[2], v[3], v[4], v[5])).apply { known = true; stored = true }
             }
             if (l.isNotEmpty()) { apps[parts[0]] = ArrayList(l); restored += l.size }
         }
     }
 
     /** Scans of a resting object differ by a pixel or two. */
-    private fun find(app: String, w: Float, h: Float) =
-        apps[app]?.filter { abs(it.w - w) <= 4 && abs(it.h - h) <= 4 }?.minByOrNull { abs(it.w - w) + abs(it.h - h) }
+    private fun find(app: String, w: Float, h: Float, certain: Boolean) =
+        apps[app]?.filter { it.certain == certain && abs(it.w - w) <= 4 && abs(it.h - h) <= 4 }?.minByOrNull { abs(it.w - w) + abs(it.h - h) }
 
     private companion object {
         /** Before the second and the third look. */

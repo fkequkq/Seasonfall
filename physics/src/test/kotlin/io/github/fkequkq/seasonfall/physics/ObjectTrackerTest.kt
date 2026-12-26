@@ -36,28 +36,51 @@ class ObjectTrackerTest {
     }
 
     @Test fun snowTravelsWithMeasuredScroll() {
-        tracker.update(listOf(box(100f, 900f), box(500f, 900f, s = UiBox.NO_SCROLLERS)), "list")
+        world.resize(20000f, 1600f)
+        tracker.update(listOf(box(900f, 900f), box(1500f, 900f, s = UiBox.NO_SCROLLERS)), "list")
         val moving = tracker.tracks[0]
         val fixed = tracker.tracks[1]
         world.surface(moving.id)!!.h.fill(3f * u)
         val mass = world.surface(moving.id)!!.mass()
-        var y = 900f
+        var x = 900f
         var worst = 0f
         for (i in 0 until 60) {
             // The object moves 8 px per frame; the measurement is one frame old.
-            y -= 8f
-            if (i > 0) tracker.shift(7, 0f, -8f, dt)
+            x -= 8f
+            if (i > 0) tracker.shift(7, -8f, 0f, dt)
             run(1)
-            if (i > 10) worst = maxOf(worst, abs(moving.y - y))
+            if (i > 10) worst = maxOf(worst, abs(moving.x - x))
         }
         assertTrue("lag $worst", worst < 16f)
-        tracker.shift(7, 0f, -8f, dt)
+        tracker.shift(7, -8f, 0f, dt)
         // The follower keeps reading for a while and sees that the list has stopped.
         repeat(12) { tracker.shift(7, 0f, 0f, dt); run(1) }
         run(20)
-        assertEquals(y, moving.y, 0.5f)
-        assertEquals(900f, fixed.y, 0f)
+        assertEquals(x, moving.x, 0.5f)
+        assertEquals(1500f, fixed.x, 0f)
         assertEquals(mass, world.surface(moving.id)!!.mass(), mass * 0.1f)
+    }
+
+    /** The app moves its content 60 times per second, but it is read every 9 ms, so many readings repeat the last one. */
+    @Test fun repeatedPositionsNeitherShakeTheSnowNorCarryItPastTheStop() {
+        world.resize(20000f, 1600f)
+        tracker.update(listOf(box(1400f, 900f)), "list")
+        val t = tracker.tracks[0]
+        val step = 20f
+        fun content(at: Double) = -step * minOf(30, (at / dt).toInt())
+        var read = 0.0
+        val steps = ArrayList<Float>()
+        for (i in 1..60) {
+            val now = i * dt.toDouble()
+            while (read <= now) { tracker.offset(7, content(read), 0f, read); read += 0.009 }
+            val before = t.x
+            tracker.frame(dt, now); world.advance(dt)
+            if (i in 10..28) steps += before - t.x
+            // A sudden stop is only known once a frame has brought no change.
+            assertTrue("too far: ${t.x}", t.x > 1400f - 30 * step - 1.5f * step)
+        }
+        assertTrue("uneven $steps", steps.all { it in step * 0.6f..step * 1.6f })
+        assertEquals(1400f - 30 * step, t.x, 0.5f)
     }
 
     @Test fun turningAPageDropsItsSnowOntoTheNewPage() {
@@ -65,9 +88,9 @@ class ObjectTrackerTest {
         tracker.update(page(300f), "home")
         for (t in tracker.tracks) world.surface(t.id)!!.h.fill(3f * u)
         val before = tracker.tracks.sumOf { world.surface(it.id)!!.mass().toDouble() }.toFloat()
-        tracker.offset(7, 30f, 0f, 0.05f); run(3)
+        tracker.offset(7, 30f, 0f); run(3)
         assertEquals("a nudge keeps the snow", 4, tracker.tracks.size)
-        for (i in 1..8) { tracker.offset(7, 30f + 90f * i, 0f, 0.05f); run(3) }
+        for (i in 1..8) { tracker.offset(7, 30f + 90f * i, 0f); run(3) }
         assertEquals(0, tracker.tracks.size)
         assertEquals("all of it falls", before, world.fragmentMass(), before * 0.05f)
         for (i in 0 until world.count) if (world.fragment[i]) assertTrue("straight down", abs(world.pvx[i]) < 40 * u)
@@ -78,35 +101,50 @@ class ObjectTrackerTest {
         assertTrue("caught $caught of $before", caught > before * 0.3f)
     }
 
+    @Test fun scrollingAListDropsItsSnow() {
+        tracker.update(rows(0f) + box(50f, 1450f, s = UiBox.NO_SCROLLERS), "list")
+        for (t in tracker.tracks) world.surface(t.id)!!.h.fill(3f * u)
+        val before = tracker.tracks.filter { 7 in it.box.scrollers }.sumOf { world.surface(it.id)!!.mass().toDouble() }.toFloat()
+        tracker.offset(7, 0f, -5f * u); run(1)
+        assertTrue("a nudge keeps the snow", tracker.follows(7))
+        tracker.offset(7, 0f, -9f * u); run(1)
+        assertTrue(!tracker.follows(7))
+        assertEquals("what does not scroll keeps its snow", 1, tracker.tracks.size)
+        assertEquals("all of it falls", before, world.fragmentMass(), before * 0.05f)
+        for (i in 0 until world.count) if (world.fragment[i]) assertTrue("not carried along", world.pvy[i] > -40 * u)
+    }
+
     @Test fun repeatedAndMissingReadingsNeverAddUp() {
-        tracker.update(listOf(box(100f, 900f)), "list")
+        world.resize(20000f, 1600f)
+        tracker.update(listOf(box(900f, 900f)), "list")
         val t = tracker.tracks[0]
-        var last = t.y
+        var last = t.x
         var backwards = 0f
         for (i in 1..60) {
             val y = -8f * i
             // An event reports the same movement again now and then; some readings are missing.
-            if (i % 7 == 0) tracker.shift(7, 0f, -8f, dt)
-            if (i % 5 != 0) tracker.offset(7, 0f, y, dt)
+            if (i % 7 == 0) tracker.shift(7, -8f, 0f, dt)
+            if (i % 5 != 0) tracker.offset(7, y, 0f)
             run(1)
-            backwards = maxOf(backwards, t.y - last); last = t.y
+            backwards = maxOf(backwards, t.x - last); last = t.x
         }
-        repeat(20) { tracker.offset(7, 0f, -480f, dt); run(1) }
-        assertEquals(420f, t.y, 0.5f)
+        repeat(20) { tracker.offset(7, -480f, 0f); run(1) }
+        assertEquals(420f, t.x, 0.5f)
         assertTrue("jumped back $backwards", backwards < 4f)
     }
 
     @Test fun snowNeverSpringsBackWhenReadingsStop() {
-        tracker.update(listOf(box(100f, 1400f)), "list")
+        world.resize(20000f, 1600f)
+        tracker.update(listOf(box(1400f, 900f)), "list")
         val t = tracker.tracks[0]
-        for (i in 1..12) { tracker.offset(7, 0f, -60f * i, dt); run(1) }
-        var last = t.y
+        for (i in 1..12) { tracker.offset(7, -60f * i, 0f); run(1) }
+        var last = t.x
         repeat(40) {
             run(1)
-            assertTrue("back from $last to ${t.y}", t.y <= last + 0.5f)
-            last = t.y
+            assertTrue("back from $last to ${t.x}", t.x <= last + 0.5f)
+            last = t.x
         }
-        tracker.offset(7, 0f, -800f, dt)
+        tracker.offset(7, -800f, 0f)
         tracker.left(7)
         assertEquals(0, tracker.tracks.size)
     }
@@ -133,9 +171,10 @@ class ObjectTrackerTest {
     }
 
     @Test fun rowsScrolledOffScreenVanishWithoutDebris() {
-        tracker.update(listOf(box(100f, 10f)), "list")
+        world.resize(20000f, 1600f)
+        tracker.update(listOf(box(10f, 100f)), "list")
         world.surface(tracker.tracks[0].id)!!.h.fill(4f * u)
-        repeat(4) { tracker.shift(7, 0f, -10f, dt); run(1) }
+        repeat(4) { tracker.shift(7, -10f, 0f, dt); run(1) }
         val falling = world.fragmentMass()
         tracker.update(emptyList(), "list"); tracker.update(emptyList(), "list")
         assertEquals(0, tracker.tracks.size)

@@ -127,6 +127,22 @@ class SnowWorld(val u: Float, val config: SnowConfig = SnowConfig(), val capacit
 
     fun surface(id: Long) = byId[id]
 
+    /** True when lying snow or several falling pieces hide part of this area, so a picture would show them instead. */
+    fun covers(left: Float, top: Float, right: Float, bottom: Float): Boolean {
+        for (s in list) {
+            if (s.x > right || s.x + s.width < left) continue
+            for (i in 0 until s.columns) {
+                if (s.h[i] < 0.5f * u) continue
+                val x = s.x + (i + 0.5f) * s.cell
+                // Snow hangs a little below the edge it lies on.
+                if (x in left..right && s.topAt(i) < bottom && s.y + s.drop[i] + 5 * u > top) return true
+            }
+        }
+        var hidden = 0f
+        for (i in 0 until count) if (fragment[i] && px[i] in left..right && py[i] in top..bottom) hidden += 2 * radius[i]
+        return hidden > (right - left) * 0.15f
+    }
+
     /** Removes an object. With [release] its snow loses support and falls. */
     /** [carry]: released snow keeps the object's own movement instead of just falling. */
     fun removeSurface(id: Long, release: Boolean = true, carry: Boolean = true) {

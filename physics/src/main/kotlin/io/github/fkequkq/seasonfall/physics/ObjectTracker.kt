@@ -23,16 +23,89 @@ class UiBox(
 class ObjectTracker(private val world: SnowWorld) {
     class Track internal constructor(@JvmField val id: Long, box: UiBox) {
         @JvmField var box = box
+        internal val ax = Axis(box.left)
+        internal val ay = Axis(box.top)
         /** Last measured position. */
-        internal var goalX = box.left
-        internal var goalY = box.top
-        internal var vx = 0f
-        internal var vy = 0f
+        internal val goalX get() = ax.goal
+        internal val goalY get() = ay.goal
         internal var age = 0f
         @JvmField var x = box.left
         @JvmField var y = box.top
         internal var misses = 0
-        internal val moving get() = vx != 0f || vy != 0f
+        internal val moving get() = ax.v != 0f || ay.v != 0f
+    }
+
+    /**
+     * Speed along one axis from repeated position readings. Apps move their content once per display frame while
+     * readings come more often, so many repeat the last position. Only changes count as samples; otherwise the speed
+     * would swing between nothing and double.
+     */
+    internal class Axis(start: Float) {
+        /** Last measured position. */
+        var goal = start; private set
+        var v = 0f; private set
+        private var speed = 0f
+        private var changedAt = 0.0
+        private var patience = MIN_PATIENCE
+        private val times = DoubleArray(SAMPLES)
+        private val places = FloatArray(SAMPLES)
+        private var n = 0
+
+        /** [since]: for a movement known from an event, the seconds it took; 0 for a direct reading. */
+        fun read(place: Float, at: Double, since: Float, least: Float) {
+            if (place != goal) {
+                val now = max(at, changedAt)
+                if (n > 0 && now - changedAt > REST) n = 0
+                if (n == 0 && since > 0) add(goal, now - since)
+                add(place, now)
+                speed = slope()
+                // Readings go on while it rests; events only come again with the next movement, so their gap has to be bridged.
+                patience = if (n < 2 || since == 0f) MIN_PATIENCE else ((times[n - 1] - times[n - 2]) * 1.5).coerceIn(MIN_PATIENCE, MAX_PATIENCE)
+                changedAt = now
+                goal = place
+            }
+            // Still at the same place after more than one app frame: it is stopping.
+            val still = ((at - changedAt - patience) / FADE).toFloat().coerceIn(0f, 1f)
+            v = speed * (1 - still)
+            if (abs(v) < least) v = 0f
+        }
+
+        private fun add(place: Float, at: Double) {
+            if (n == SAMPLES) {
+                times.copyInto(times, 0, 1); places.copyInto(places, 0, 1)
+                n--
+            }
+            times[n] = at; places[n] = place
+            n++
+        }
+
+        private fun slope(): Float {
+            if (n < 2) return 0f
+            val z = n - 1
+            var k = z - 1
+            while (k > 0 && times[z] - times[k] < WINDOW) k--
+            val mean = (places[z] - places[k]) / max(times[z] - times[k], 0.008).toFloat()
+            val last = (places[z] - places[z - 1]) / max(times[z] - times[z - 1], 0.012).toFloat()
+            // While slowing down the latest step is the better guess; running ahead would have to be taken back.
+            return if (mean * last <= 0) 0f else if (abs(last) < abs(mean)) last else mean
+        }
+
+        fun predict(at: Double) = goal + v * ((at - changedAt).coerceIn(0.0, patience) + LEAD).toFloat()
+
+        /** Puts it to rest at [place]. */
+        fun rest(place: Float) { goal = place; v = 0f; speed = 0f; n = 0 }
+
+        private companion object {
+            const val SAMPLES = 8
+            /** Seconds over which speed is measured. */
+            const val WINDOW = 0.03
+            const val REST = 0.25
+            const val MIN_PATIENCE = 0.021
+            const val MAX_PATIENCE = 0.1
+            const val FADE = 0.016
+            /** Makes up for most of the delay of the smoothing in [frame]. */
+            const val LEAD = 0.002
+        }
     }
 
     private val u = world.u
@@ -40,6 +113,8 @@ class ObjectTracker(private val world: SnowWorld) {
     val tracks: List<Track> get() = list
     private var nextId = 1000L
     private var scene: String? = null
+    /** Seconds; the time of the latest frame. */
+    private var clock = 0.0
 
     /** Applies a full scan. A new [sceneKey] means another window: objects that are gone drop their snow at once. */
     fun update(boxes: List<UiBox>, sceneKey: String) {
@@ -70,7 +145,7 @@ class ObjectTracker(private val world: SnowWorld) {
                 t.box = b
                 t.misses = 0
                 // Detection noise of a pixel or two must not make resting snow tremble.
-                if (t.moving || abs(b.left - t.goalX) > 2f || abs(b.top - t.goalY) > 2f) { t.goalX = b.left; t.goalY = b.top }
+                if (t.moving || abs(b.left - t.goalX) > 2f || abs(b.top - t.goalY) > 2f) { t.ax.rest(b.left); t.ay.rest(b.top) }
                 t.age = 0f
                 if (reshape) place(t)
             } else if (m == GONE) {
@@ -129,68 +204,66 @@ class ObjectTracker(private val world: SnowWorld) {
         return best
     }
 
-    /** Places everything in a scrolling area at its scanned position plus an offset measured since that scan. */
-    fun offset(scroller: Int, dx: Float, dy: Float, seconds: Float) {
-        val dt = seconds.coerceIn(0.004f, 0.2f)
+    /**
+     * Places everything in a scrolling area at its scanned position plus an offset measured since that scan.
+     * [at]: when it was measured, in seconds on the clock given to [frame].
+     */
+    fun offset(scroller: Int, dx: Float, dy: Float, at: Double = clock) {
         for (t in list) {
             if (scroller !in t.box.scrollers) continue
-            val x = t.box.left + dx
-            val y = t.box.top + dy
-            t.vx = settle(t.vx + ((x - t.goalX) / dt - t.vx) * 0.6f)
-            t.vy = settle(t.vy + ((y - t.goalY) / dt - t.vy) * 0.6f)
-            t.goalX = x; t.goalY = y
+            t.ax.read(t.box.left + dx, at, 0f, 6 * u)
+            t.ay.read(t.box.top + dy, at, 0f, 6 * u)
             t.age = 0f
         }
         turnPage(scroller)
     }
 
     /** Measured movement of a scrolling area over [seconds]; everything inside it moves along. */
-    fun shift(scroller: Int, dx: Float, dy: Float, seconds: Float) {
+    fun shift(scroller: Int, dx: Float, dy: Float, seconds: Float, at: Double = clock) {
         val dt = seconds.coerceIn(0.004f, 0.2f)
         for (t in list) {
             if (scroller !in t.box.scrollers) continue
-            t.goalX += dx; t.goalY += dy
             t.age = 0f
-            t.vx = settle(t.vx + (dx / dt - t.vx) * 0.6f)
-            t.vy = settle(t.vy + (dy / dt - t.vy) * 0.6f)
+            t.ax.read(t.goalX + dx, at, dt, 6 * u)
+            t.ay.read(t.goalY + dy, at, dt, 6 * u)
         }
         turnPage(scroller)
     }
 
     /**
-     * When a page is pulled away sideways its snow stays behind and falls straight down. It lands on whatever
-     * is below once the new page has been scanned. A small nudge does not count.
+     * When a page is pulled away sideways or a list scrolls, its snow stays behind and falls straight down. It lands
+     * on whatever is below once the content has been scanned again. A small nudge does not count.
      */
     private fun turnPage(scroller: Int) {
         for (k in list.indices.reversed()) {
             val t = list[k]
             if (scroller !in t.box.scrollers) continue
             val dx = abs(t.goalX - t.box.left)
-            if (dx < world.width * PAGE_TURN || dx < abs(t.goalY - t.box.top)) continue
+            val dy = abs(t.goalY - t.box.top)
+            if (dy < NUDGE * u && (dx < world.width * PAGE_TURN || dx < dy)) continue
             list.removeAt(k)
             world.removeSurface(t.id, release = true, carry = false)
         }
     }
 
-    private fun settle(v: Float) = if (abs(v) < 6 * u) 0f else v
-
-    /** Moves the surfaces towards the predicted position of their objects. Call once per frame before the physics. */
-    fun frame(dt: Float) {
-        val follow = 1 - exp(-dt * 45)
+    /**
+     * Moves the surfaces towards the predicted position of their objects. Call once per frame before the physics.
+     * [at]: time of this frame in seconds.
+     */
+    fun frame(dt: Float, at: Double = clock + dt) {
+        clock = at
+        val follow = 1 - exp(-dt * 90)
         for (t in list) {
             t.age += dt
             if (t.age > 0.15f && t.moving) {
                 // No news: stay at the predicted place. Taking the prediction back would look like a jump.
-                t.goalX += t.vx * MAX_LEAD; t.goalY += t.vy * MAX_LEAD
-                t.vx = 0f; t.vy = 0f
+                t.ax.rest(t.ax.predict(at)); t.ay.rest(t.ay.predict(at))
             }
-            // Measurements are about a frame old, and the smoothing below adds a little more delay.
-            val lead = min(t.age + 0.035f, MAX_LEAD)
-            val px = t.goalX + t.vx * lead
-            val py = t.goalY + t.vy * lead
+            val px = t.ax.predict(at)
+            val py = t.ay.predict(at)
             // After predicting too far, wait for the object to catch up instead of stepping back.
-            if (!ahead(px - t.x, t.vx)) t.x += (px - t.x) * follow
-            if (!ahead(py - t.y, t.vy)) t.y += (py - t.y) * follow
+            if (!ahead(px - t.x, t.ax.v)) t.x += (px - t.x) * follow
+            if (!ahead(py - t.y, t.ay.v)) t.y += (py - t.y) * follow
             if (!t.moving && abs(px - t.x) < 0.5f && abs(py - t.y) < 0.5f) { t.x = px; t.y = py }
             world.moveSurface(t.id, t.x, t.y)
         }
@@ -203,6 +276,9 @@ class ObjectTracker(private val world: SnowWorld) {
         world.setSurface(t.id, t.x, t.y, b.width, b.height, Contours.roundRect(b.width, b.radius, SnowWorld.CELL_DP * u), b.z)
     }
 
+    /** True while snow in a scrolling area still moves along with it. */
+    fun follows(scroller: Int) = list.any { scroller in it.box.scrollers }
+
     /** Topmost object at a screen position. */
     fun at(x: Float, y: Float): Track? = list
         .filter { x >= it.x && x <= it.x + it.box.width && y >= it.y && y <= it.y + it.box.height }
@@ -212,7 +288,8 @@ class ObjectTracker(private val world: SnowWorld) {
     fun left(scroller: Int) {
         for (k in list.indices.reversed()) {
             val t = list[k]
-            if (scroller !in t.box.scrollers || !t.moving) continue
+            val shifted = abs(t.goalX - t.box.left) + abs(t.goalY - t.box.top) > 2f
+            if (scroller !in t.box.scrollers || !t.moving && !shifted) continue
             list.removeAt(k)
             world.removeSurface(t.id, release = false)
         }
@@ -221,10 +298,10 @@ class ObjectTracker(private val world: SnowWorld) {
     private companion object {
         const val NONE = -1
         const val GONE = -2
-        /** Longest prediction in seconds. */
-        const val MAX_LEAD = 0.1f
         /** Share of the screen width after which a sideways movement is a page turn. */
         const val PAGE_TURN = 0.08f
+        /** Distance in dp after which an upward or downward movement is a scroll. */
+        const val NUDGE = 8
     }
 
     fun clear() {

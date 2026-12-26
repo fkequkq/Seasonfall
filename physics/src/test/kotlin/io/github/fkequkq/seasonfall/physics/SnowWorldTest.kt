@@ -33,6 +33,16 @@ class SnowWorldTest {
         assertTrue("profile must not be uniform", s.h.max() - s.h.min() > 0.5f * u)
     }
 
+    @Test fun knowsWhereSnowWouldSpoilAPicture() {
+        val w = world()
+        val s = w.box(1, 300f, 800f)
+        assertTrue("bare", !w.covers(300f, 790f, 500f, 850f))
+        s.fill(4f * u)
+        assertTrue(w.covers(300f, 790f, 500f, 850f))
+        assertTrue("beside it", !w.covers(520f, 790f, 700f, 850f))
+        assertTrue("far below it", !w.covers(300f, 850f, 500f, 900f))
+    }
+
     @Test fun disabledAccumulationLeavesSurfacesBare() {
         val w = world(300); w.config.accumulate = false
         w.box(1, 300f, 400f); w.run(20f)

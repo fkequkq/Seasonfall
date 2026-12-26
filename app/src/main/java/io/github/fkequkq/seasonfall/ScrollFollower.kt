@@ -17,7 +17,8 @@ class Landmarks(val byArea: Map<Int, List<Landmark>>)
  * Used on its own thread only, so a slow scan does not hold it up.
  */
 class ScrollFollower {
-    class Offset(val area: Int, val dx: Float, val dy: Float, val seconds: Float)
+    /** [at]: uptime in ms when it was read. */
+    class Offset(val area: Int, val dx: Float, val dy: Float, val at: Long)
 
     private var source: Landmarks? = null
     private var area = 0
@@ -28,12 +29,18 @@ class ScrollFollower {
     private var readAt = 0L
     private val now = Rect()
 
-    /** Finds an area that is no longer where [marks] saw it and starts following it. */
-    fun detect(marks: Landmarks): Offset? {
+    /**
+     * Finds an area that is no longer where [marks] saw it and starts following it. Area [known] has already been
+     * followed to ([knownX], [knownY]) and counts only once it leaves that place.
+     */
+    fun detect(marks: Landmarks, known: Int = 0, knownX: Float = 0f, knownY: Float = 0f): Offset? {
         for ((id, list) in marks.byArea.entries.take(4)) {
-            source = marks; area = id; current = null; lost.clear(); x = 0f; y = 0f; readAt = 0
+            source = marks; area = id; current = null; lost.clear(); readAt = 0
+            val fromX = if (id == known) knownX else 0f
+            val fromY = if (id == known) knownY else 0f
+            x = fromX; y = fromY
             val o = read(list) ?: continue
-            if ((abs(o.dx) >= 2 || abs(o.dy) >= 2) && confirmed(list, o)) return o
+            if ((abs(o.dx - fromX) >= 2 || abs(o.dy - fromY) >= 2) && confirmed(list, o)) return o
         }
         return null
     }
@@ -69,7 +76,7 @@ class ScrollFollower {
                 val sameSize = abs(now.width() - m.rect.width()) <= 1 && abs(now.height() - m.rect.height()) <= 1
                 if (sameSize && plausible(dx - x, dy - y, ms)) {
                     x = dx; y = dy; readAt = time
-                    return Offset(area, dx, dy, ms / 1000f)
+                    return Offset(area, dx, dy, time)
                 }
             }
             lost += m

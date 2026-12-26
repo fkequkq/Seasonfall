@@ -3,6 +3,7 @@ package io.github.fkequkq.seasonfall
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.os.SystemClock
 import android.view.Choreographer
 import android.view.View
 import io.github.fkequkq.seasonfall.physics.ObjectTracker
@@ -27,7 +28,9 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
     private var scheduled = false
     /** Full display rate while something scrolls. */
     var fullRate = false
-        set(v) { if (field != v) { field = v; if (v) wake() } }
+        set(v) { if (field != v) { field = v; if (v) wake() else briskUntil = SystemClock.uptimeMillis() + BRISK } }
+    /** After a movement the rate drops in two steps, so the falling flakes do not suddenly start to stutter. */
+    private var briskUntil = 0L
     /** Keeps about 60 FPS even when only flakes are falling. */
     var smooth = false
 
@@ -54,7 +57,7 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
         // Each delay ends a little before the display refresh that should show the frame.
         when {
             fullRate || orb.active -> c.postFrameCallback(this)
-            smooth || !orb.resting || world.isLively() -> c.postFrameCallbackDelayed(this, 10)
+            smooth || !orb.resting || world.isLively() || SystemClock.uptimeMillis() < briskUntil -> c.postFrameCallbackDelayed(this, 10)
             else -> c.postFrameCallbackDelayed(this, 27)
         }
     }
@@ -77,10 +80,10 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
         val t = System.nanoTime()
         motion.consume { x, y -> world.shake(x, y) }
         world.tilt = motion.tilt
-        tracker.frame(dt)
+        tracker.frame(dt, now / 1e9)
         world.advance(dt)
         if (tracing && fullRate) tracker.tracks.filter { it.box.scrollers.isNotEmpty() }.take(3).let { some ->
-            android.util.Log.d("SnowTrace", "${android.os.SystemClock.uptimeMillis()} frame " + some.joinToString { "#${it.id} ${it.x.toInt()},${it.y.toInt()}" })
+            android.util.Log.d("SnowTrace", "${SystemClock.uptimeMillis()} frame " + some.joinToString { "#${it.id} ${it.x.toInt()},${it.y.toInt()}" })
         }
         orb.frame(dt)
         if (!orb.resting) orbMoved = true
@@ -115,4 +118,8 @@ class SnowOverlayView(context: Context, val motion: MotionInput) : View(context)
     }
 
     override fun onDetachedFromWindow() { running = false; super.onDetachedFromWindow() }
+
+    private companion object {
+        const val BRISK = 3000L
+    }
 }
